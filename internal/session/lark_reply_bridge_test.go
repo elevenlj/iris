@@ -344,6 +344,9 @@ func TestLarkReplyBridgeBotAddedCreatesBoundMentionModeAgentSession(t *testing.T
 	launcher := &recordingLauncher{}
 	manager := NewManager(nil, launcher)
 	bridge := NewLarkReplyBridge("app", "secret", manager, t.TempDir())
+	bridge.fetchChatMetadata = func(context.Context, string) (LarkChatMetadata, error) {
+		return LarkChatMetadata{ChatType: "group"}, nil
+	}
 	bridge.SetStartPresets(map[string]SessionStartPreset{
 		"999999": {Commands: []string{"codex --dangerously-bypass-approvals-and-sandbox"}},
 	})

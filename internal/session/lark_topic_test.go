@@ -3,6 +3,8 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -12,6 +14,164 @@ import (
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
+
+func TestExistingTopicStartsOnlyOnFirstAddressedRequest(t *testing.T) {
+	for _, inherited := range []bool{false, true} {
+		t.Run(fmt.Sprintf("inherit=%v", inherited), func(t *testing.T) {
+			ctx := context.Background()
+			launcher := &recordingLauncher{}
+			st := newMemoryStore()
+			m := NewManager(st, launcher, WithIsolatedMessageRegistry())
+			m.SetDefaultWorkspaceDir(t.TempDir())
+			m.SetAgentConfig(AgentConfig{Kind: "aiden"}, nil)
+			b := NewLarkReplyBridge("topic-app", "secret", m, t.TempDir())
+			b.fetchChatMetadata = func(context.Context, string) (LarkChatMetadata, error) {
+				return LarkChatMetadata{ChatName: "研发群", ChatType: "topic"}, nil
+			}
+			b.fetchReferencedMessages = nil
+			b.replyText = func(context.Context, string, string) error { t.Error("unexpected rejection"); return nil }
+			event := &larkim.P2ChatMemberBotAddedV1{Event: &larkim.P2ChatMemberBotAddedV1Data{ChatId: strPtr("group"), Name: strPtr("研发群")}}
+			if err := b.HandleP2ChatMemberBotAdded(ctx, event); err != nil || len(launcher.terminals) != 0 {
+				t.Fatalf("bot-added started Agent: %v", err)
+			}
+			for _, input := range []struct {
+				mentioned bool
+				text      string
+			}{{false, "群里其他人的消息"}, {true, ""}} {
+				id, err := b.RouteIncomingWithContext(ctx, larkRouteContext{MessageID: "ignored-" + input.text, RootID: "root", ThreadID: "thread", ChatID: "group", ChatType: "group", MentionedBot: input.mentioned}, larkIncomingMessage{Text: input.text})
+				if err != nil || id != "" || len(launcher.terminals) != 0 {
+					t.Fatalf("unaddressed/empty request started Agent: %s %v", id, err)
+				}
+			}
+			parentID, parentKey := "", ""
+			if inherited {
+				parent, err := m.CreateSession(ctx, "main")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer m.DeleteSession(ctx, parent.ID)
+				parentID, parentKey = parent.ID, parent.RecoveryKey
+				rt, _ := m.GetRuntime(parent.ID)
+				rt.RecordShellCommandForRecovery("/exit")
+				rt.RecordShellCommandForRecovery("cd '/tmp/current project'")
+				rt.ConfigureAgentForRecovery(AgentConfig{Kind: "codex"})
+				if _, _, err := m.BindLarkChat(ctx, parent.ID, "group"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			question := "修复登录问题并检查完整上下文"
+			route := larkRouteContext{MessageID: "first", RootID: "root", ThreadID: "thread", ChatID: "group", ChatType: "group", SenderType: "user", SenderOpenID: "ou-user", MentionedBot: true}
+			id, err := b.RouteIncomingWithContext(ctx, route, larkIncomingMessage{Text: question})
+			if err != nil || id == "" || id == parentID {
+				t.Fatalf("first request: %s %v", id, err)
+			}
+			defer m.DeleteSession(ctx, id)
+			sess, _, _ := m.GetSession(ctx, id)
+			if sess.Name != "[话题] 研发群 · 修复登录问题并检查完..." || sess.LarkThreadID != "thread" || sess.LarkTopicRootID != "root" || !sess.LarkMentionModeEnabled || sess.RecoveryKey == parentKey {
+				t.Fatalf("topic identity/name: %#v", sess)
+			}
+			if inherited && (sess.LastAgentKind != "codex" || sess.LastCWD != "/tmp/current project") || !inherited && sess.LastAgentKind != "aiden" {
+				t.Fatalf("wrong Agent/directory: %#v", sess)
+			}
+			pending := b.popPipeline(id)
+			if !strings.Contains(pending.Text, question) || !strings.Contains(pending.Text, "scope=group") || pending.InputMessageID != "first" {
+				t.Fatalf("first input lost: %#v", pending)
+			}
+			before := len(launcher.terminals)
+			if _, err := b.RouteIncomingWithContext(ctx, route, larkIncomingMessage{Text: question}); err != nil || len(launcher.terminals) != before {
+				t.Fatal("duplicate first request created another Agent", err)
+			}
+			route.MessageID = "next"
+			if next, err := b.RouteIncomingWithContext(ctx, route, larkIncomingMessage{Text: "第二个问题"}); err != nil || next != id || len(launcher.terminals) != before {
+				t.Fatalf("did not reuse topic: %s %v", next, err)
+			}
+			updated, _, _ := m.GetSession(ctx, id)
+			if updated.Name != sess.Name {
+				t.Fatal("follow-up renamed topic")
+			}
+			restarted := NewManager(st, &recordingLauncher{}, WithIsolatedMessageRegistry())
+			bridge := NewLarkReplyBridge("topic-app", "secret", restarted, t.TempDir())
+			if got := bridge.resolveSessionID(ctx, "hello", "", "", "group", "group", "thread"); got != id {
+				t.Fatal("topic binding not persisted")
+			}
+			if main, found, err := m.FindSessionByLarkChatID(ctx, "group"); err != nil || found != inherited || found && main.ID != parentID {
+				t.Fatal("topic damaged main group binding")
+			}
+		})
+	}
+}
+
+func TestExistingTopicsRemainIsolatedAndPreserveSlashInput(t *testing.T) {
+	ctx := context.Background()
+	launcher := &recordingLauncher{}
+	m := NewManager(newMemoryStore(), launcher, WithIsolatedMessageRegistry())
+	m.SetDefaultWorkspaceDir(t.TempDir())
+	m.SetAgentConfig(AgentConfig{Kind: "codex"}, nil)
+	b := NewLarkReplyBridge("app", "secret", m, t.TempDir())
+	b.fetchChatMetadata = nil
+	b.fetchReferencedMessages = nil
+	var ids []string
+	for _, thread := range []string{"thread-one", "thread-two"} {
+		id, err := b.RouteIncomingWithContext(ctx, larkRouteContext{MessageID: "first-" + thread, ThreadID: thread, ChatID: "group", ChatType: "group", MentionedBot: true}, larkIncomingMessage{Text: "/model"})
+		if err != nil || id == "" {
+			t.Fatalf("join: %s %v", id, err)
+		}
+		defer m.DeleteSession(ctx, id)
+		ids = append(ids, id)
+		pending := b.popPipeline(id)
+		if pending.Text != "/model" {
+			t.Fatal("slash command wrapped as natural language")
+		}
+		sess, _, _ := m.GetSession(ctx, id)
+		if sess.LarkTopicRootID != "first-"+thread {
+			t.Fatal("missing-root event has no safe reply anchor")
+		}
+	}
+	if ids[0] == ids[1] {
+		t.Fatal("topics shared a session")
+	}
+}
+
+func TestBotAddedWithUnreadableChatDefersSession(t *testing.T) {
+	launcher := &recordingLauncher{}
+	m := NewManager(nil, launcher, WithIsolatedMessageRegistry())
+	b := NewLarkReplyBridge("app", "secret", m, t.TempDir())
+	b.fetchChatMetadata = func(context.Context, string) (LarkChatMetadata, error) {
+		return LarkChatMetadata{}, errors.New("missing permission")
+	}
+	if err := b.HandleP2ChatMemberBotAdded(context.Background(), &larkim.P2ChatMemberBotAddedV1{Event: &larkim.P2ChatMemberBotAddedV1Data{ChatId: strPtr("group"), Name: strPtr("unknown")}}); err != nil || len(launcher.terminals) != 0 {
+		t.Fatal("unverified group started an Agent", err)
+	}
+}
+
+func TestConcurrentFirstTopicRequestsCreateOneSession(t *testing.T) {
+	m := NewManager(nil, &recordingLauncher{}, WithIsolatedMessageRegistry())
+	m.SetDefaultWorkspaceDir(t.TempDir())
+	m.SetAgentConfig(AgentConfig{Kind: "codex"}, nil)
+	b := NewLarkReplyBridge("app", "secret", m, t.TempDir())
+	b.fetchChatMetadata = nil
+	type result struct {
+		id      string
+		created bool
+		err     error
+	}
+	results := make(chan result, 2)
+	for i := 0; i < 2; i++ {
+		go func(i int) {
+			id, created, err := b.joinTopicSession(context.Background(), larkRouteContext{MessageID: fmt.Sprint(i), RootID: "root", ThreadID: "thread", ChatID: "group", ChatType: "group", MentionedBot: true}, larkIncomingMessage{Text: "first question"})
+			results <- result{id, created, err}
+		}(i)
+	}
+	a, c := <-results, <-results
+	if a.err != nil || c.err != nil || a.id == "" || a.id != c.id || a.created == c.created {
+		t.Fatalf("concurrent first requests: %#v %#v", a, c)
+	}
+	defer m.DeleteSession(context.Background(), a.id)
+	list, err := m.ListSessions(context.Background())
+	if err != nil || len(list) != 1 {
+		t.Fatal("duplicate sessions", err)
+	}
+}
 
 type topicHTTPClient struct {
 	mu         sync.Mutex

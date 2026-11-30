@@ -99,13 +99,6 @@ func (b *LarkReplyBridge) createTopicSession(ctx context.Context, route larkRout
 	if b.apiClient == nil {
 		return "", fmt.Errorf("Feishu topic API unavailable")
 	}
-	groupName := parent.Name
-	if b.fetchChatMetadata != nil {
-		if meta, err := b.fetchChatMetadata(ctx, route.ChatID); err == nil && strings.TrimSpace(meta.ChatName) != "" {
-			groupName = meta.ChatName
-		}
-	}
-	name := "[话题] " + groupName + " · " + larkTopicTitle(question)
 	text := question
 	if strings.TrimSpace(text) == "" {
 		text = "新话题"
@@ -126,19 +119,68 @@ func (b *LarkReplyBridge) createTopicSession(ctx context.Context, route larkRout
 	if resp.Data == nil || valueOf(resp.Data.MessageId) == "" || valueOf(resp.Data.ThreadId) == "" {
 		return "", fmt.Errorf("飞书未返回新话题 ID")
 	}
-	ctx = context.WithValue(ctx, larkTopicReplyKey{}, true)
-	rootID := valueOf(resp.Data.RootId)
-	if rootID == "" {
-		rootID = route.MessageID
+	route.RootID, route.ThreadID = valueOf(resp.Data.RootId), valueOf(resp.Data.ThreadId)
+	if route.RootID == "" {
+		route.RootID = route.MessageID
 	}
-	seed := Session{LastCWD: parent.LastCWD, LarkChatID: route.ChatID, LarkTopicRootID: rootID, LarkThreadID: valueOf(resp.Data.ThreadId), DeveloperModeEnabled: parent.DeveloperModeEnabled, LarkMentionModeEnabled: true}
+	id, err := b.startTopicSession(ctx, route, parent, question, incoming)
+	if id != "" {
+		b.manager.messageRegistry().remember(id, valueOf(resp.Data.MessageId))
+	}
+	return id, err
+}
+
+// An existing Feishu topic starts an Agent only on its first addressed request.
+func (b *LarkReplyBridge) joinTopicSession(ctx context.Context, route larkRouteContext, incoming larkIncomingMessage) (string, bool, error) {
+	if !isLarkGroupChatType(route.ChatType) || route.ChatID == "" || route.ThreadID == "" || !b.routeContextMentionsBot(ctx, route) {
+		return "", false, nil
+	}
+	question := cleanLarkText(incoming.Text)
+	if question == "" && len(incoming.Attachments) == 0 && incoming.Referenced == nil {
+		return "", false, nil
+	}
+	if isStopCommand(question) || isCurrentRoundCommand(question) {
+		return "", false, nil
+	}
+	b.groupSessionMu.Lock()
+	defer b.groupSessionMu.Unlock()
+	if existing, found := b.findTopicSession(ctx, route.ChatID, route.RootID, route.ThreadID); found {
+		return existing.ID, false, nil
+	}
+	parent, found, err := b.manager.FindSessionByLarkChatID(ctx, route.ChatID)
+	if err != nil {
+		return "", false, err
+	}
+	if !found {
+		agent, _ := b.manager.AgentConfig()
+		parent = Session{Name: "飞书群", LastCWD: b.manager.defaultSessionWorkspaceDir(), LastAgentID: agent.ID, LastAgentKind: agent.Kind, LastAgentStartCommand: agent.Command}
+	}
+	// Without root_id, the first request is a safe reply anchor in this thread;
+	// routing and history remain isolated by the authoritative thread_id.
+	if route.RootID == "" {
+		route.RootID = route.MessageID
+	}
+	id, err := b.startTopicSession(ctx, route, parent, question, incoming)
+	return id, true, err
+}
+
+func (b *LarkReplyBridge) startTopicSession(ctx context.Context, route larkRouteContext, parent Session, question string, incoming larkIncomingMessage) (string, error) {
+	ctx = context.WithValue(ctx, larkTopicReplyKey{}, true)
+	groupName := parent.Name
+	if b.fetchChatMetadata != nil {
+		if meta, err := b.fetchChatMetadata(ctx, route.ChatID); err == nil && strings.TrimSpace(meta.ChatName) != "" {
+			groupName = meta.ChatName
+		}
+	}
+	name := "[话题] " + groupName + " · " + larkTopicTitle(question)
+	seed := Session{LastCWD: parent.LastCWD, LarkChatID: route.ChatID, LarkTopicRootID: route.RootID, LarkThreadID: route.ThreadID, DeveloperModeEnabled: parent.DeveloperModeEnabled, LarkMentionModeEnabled: true}
 	// Only copy the launch command. Recovery identity and Agent home are new.
 	agent := AgentConfig{ID: parent.LastAgentID, Kind: parent.LastAgentKind, Command: parent.LastAgentStartCommand}
 	sess, err := b.manager.createSession(ctx, name, seed, agent)
 	if err != nil {
 		return "", err
 	}
-	b.manager.messageRegistry().remember(sess.ID, route.MessageID, rootID, valueOf(resp.Data.MessageId))
+	b.manager.messageRegistry().remember(sess.ID, route.MessageID, route.RootID)
 	b.recordAgentLarkContext(sess, route)
 	rt, _ := b.manager.GetRuntime(sess.ID)
 	rt.SetNotificationMentionOpenID(route.notificationMentionOpenID())
@@ -151,13 +193,15 @@ func (b *LarkReplyBridge) createTopicSession(ctx context.Context, route larkRout
 	if incoming.Referenced != nil {
 		prompt = formatLarkReferencedInput(incoming.Referenced, prompt)
 	}
+	if larkAgentSlashCommandRE.MatchString(question) {
+		prompt = question
+	}
 	if len(incoming.Attachments) > 0 {
 		// Reuse attachment delivery after startup; never send file paths before download.
 		_, err = b.enableLarkSessionNotifications(ctx, sess)
 		if err != nil {
 			return sess.ID, err
 		}
-		route.RootID, route.ThreadID = rootID, sess.LarkThreadID
 		return b.routeAttachments(ctx, route, prompt, []string{prompt}, incoming.Attachments, route.MessageID)
 	}
 	b.enqueuePipelineWithFirstMode(sess.ID, []string{prompt}, route.notificationMentionOpenID(), true, route)

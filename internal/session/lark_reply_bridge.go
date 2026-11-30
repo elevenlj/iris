@@ -1034,6 +1034,16 @@ func (b *LarkReplyBridge) HandleP2ChatMemberBotAdded(ctx context.Context, event 
 		}
 		return err
 	}
+	if b.fetchChatMetadata != nil {
+		metadata, err := b.fetchChatMetadata(ctx, chatID)
+		if err != nil {
+			log.Printf("lark bot-added deferred chat=%s reason=chat_metadata_unavailable: %v", chatID, err)
+			return nil
+		}
+		if metadata.ChatType == "topic" || metadata.ChatType == "topic_group" {
+			return nil
+		}
+	}
 
 	sess, err := b.createLarkSessionForMessage(ctx, name, larkRouteContext{
 		ChatID:       chatID,
@@ -1304,8 +1314,8 @@ func (b *LarkReplyBridge) RouteIncomingWithContext(ctx context.Context, routeCtx
 		return b.createTopicSession(ctx, routeCtx, question, incoming)
 	}
 	if routeCtx.ThreadID != "" {
-		if _, found := b.findTopicSession(ctx, routeCtx.ChatID, routeCtx.RootID, routeCtx.ThreadID); !found {
-			return "", b.replyLarkText(ctx, messageID, "这个话题尚未绑定 Iris 会话，请回到群里使用 /t 问题 创建话题。")
+		if id, created, err := b.joinTopicSession(ctx, routeCtx, incoming); created || err != nil {
+			return id, err
 		}
 	}
 	var parts []string
