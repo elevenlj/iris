@@ -107,7 +107,7 @@ func TestAntigravityStopReadsOnlyCurrentConversationAndFinalTurn(t *testing.T) {
 	t.Setenv("IRIS_SESSION_ID", "iris-session")
 	t.Setenv("IRIS_SESSION_TOKEN", "test-token")
 	invoke := func(idle any) error {
-		event, _ := json.Marshal(map[string]any{"fullyIdle": idle, "conversationId": testAntigravityID, "transcriptPath": path, "terminationReason": "model_stop"})
+		event, _ := json.Marshal(map[string]any{"fullyIdle": idle, "conversationId": testAntigravityID, "transcriptPath": path, "terminationReason": "NO_TOOL_CALL"})
 		return RunAntigravityStopHook(strings.NewReader(string(event)))
 	}
 	for _, idle := range []any{false, nil} {
@@ -136,6 +136,17 @@ func TestAntigravityStopReadsOnlyCurrentConversationAndFinalTurn(t *testing.T) {
 	}
 	if err := invoke(true); err != nil || payload["last_assistant_message"] != "complete answer" {
 		t.Fatal("did not read untruncated same-conversation transcript", err)
+	}
+	// Antigravity CLI 1.5.22 supplies the full transcript directly in Stop events.
+	path = filepath.Join(logs, "transcript_full.jsonl")
+	if err := invoke(true); err != nil || payload["session_id"] != testAntigravityID || payload["last_assistant_message"] != "complete answer" {
+		t.Fatal("rejected native full-transcript callback", err)
+	}
+	if _, err := antigravityAssistantMessage(path, "01a0c73d-600f-7343-8c84-3f9cbb15317f"); err == nil {
+		t.Fatal("full transcript bypassed conversation identity validation")
+	}
+	if _, err := antigravityAssistantMessage(filepath.Join(logs, "artifact.md"), testAntigravityID); err == nil {
+		t.Fatal("accepted arbitrary file as a transcript")
 	}
 }
 

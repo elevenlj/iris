@@ -101,7 +101,8 @@ func antigravityAssistantMessage(path, conversationID string) (string, error) {
 	path = filepath.Clean(path)
 	logs := filepath.Dir(path)
 	conversation := filepath.Dir(filepath.Dir(logs))
-	if !validCodexThreadID(conversationID) || !filepath.IsAbs(path) || filepath.Base(path) != "transcript.jsonl" || filepath.Base(logs) != "logs" || filepath.Base(filepath.Dir(logs)) != ".system_generated" || filepath.Base(conversation) != conversationID {
+	name := filepath.Base(path)
+	if !validCodexThreadID(conversationID) || !filepath.IsAbs(path) || (name != "transcript.jsonl" && name != "transcript_full.jsonl") || filepath.Base(logs) != "logs" || filepath.Base(filepath.Dir(logs)) != ".system_generated" || filepath.Base(conversation) != conversationID {
 		return "", errors.New("Antigravity transcript does not match the event conversation")
 	}
 	// The compact transcript can truncate replies. Read the same conversation's
