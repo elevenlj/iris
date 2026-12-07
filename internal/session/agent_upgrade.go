@@ -133,7 +133,8 @@ func startupAgentUpgradeKinds(sessions []Session, configured AgentConfig) []stri
 		if kind != "codex" && kind != "claude" && kind != "aiden" {
 			kind = recognizedUpgradeableAgentKind(command)
 		}
-		if kind == "codex" || kind == "claude" || kind == "aiden" {
+		// Codex updates can replace its global npm install before startup can recover sessions.
+		if kind == "claude" || kind == "aiden" {
 			kinds[kind] = true
 		}
 	}
@@ -179,8 +180,6 @@ func recognizedUpgradeableAgentKind(command string) string {
 
 func agentUpgradeExecutable(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "codex":
-		return "codex"
 	case "claude":
 		return "claude"
 	case "aiden":
