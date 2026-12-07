@@ -13,6 +13,8 @@ import (
 
 const antigravityStopModeFlag = "--antigravity-stop"
 
+var errAntigravityNoUserRequest = errors.New("Antigravity conversation has no explicit user request")
+
 func IsAntigravityStopInvocation(args []string) bool {
 	return len(args) > 0 && args[0] == antigravityStopModeFlag
 }
@@ -81,14 +83,14 @@ func RunAntigravityStopHook(reader io.Reader) error {
 	if !validCodexThreadID(event.ConversationID) {
 		return errors.New("invalid Antigravity conversation ID")
 	}
-	message := ""
+	message, err := antigravityAssistantMessage(event.TranscriptPath, event.ConversationID)
+	if errors.Is(err, errAntigravityNoUserRequest) {
+		return nil // Subagents inherit Iris's environment but cannot complete its user turn.
+	}
 	if event.TerminationReason == "error" && strings.TrimSpace(event.Error) != "" {
 		message = "Antigravity 执行失败：" + event.Error
-	} else {
-		message, err = antigravityAssistantMessage(event.TranscriptPath, event.ConversationID)
-		if err != nil {
-			return err
-		}
+	} else if err != nil {
+		return err
 	}
 	payload, err := json.Marshal(map[string]any{"session_id": event.ConversationID, "last_assistant_message": message})
 	if err != nil {
@@ -97,7 +99,7 @@ func RunAntigravityStopHook(reader io.Reader) error {
 	return postAgentTurnCompleted(payload)
 }
 
-func antigravityAssistantMessage(path, conversationID string) (string, error) {
+func antigravityAssistantMessage(path, conversationID string, expectedInput ...string) (string, error) {
 	path = filepath.Clean(path)
 	logs := filepath.Dir(path)
 	conversation := filepath.Dir(filepath.Dir(logs))
@@ -128,6 +130,8 @@ func antigravityAssistantMessage(path, conversationID string) (string, error) {
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	message := ""
+	userInput := ""
+	hasUserRequest := false
 	for scanner.Scan() {
 		var step struct {
 			Type      string            `json:"type"`
@@ -141,6 +145,11 @@ func antigravityAssistantMessage(path, conversationID string) (string, error) {
 		}
 		if step.Type == "USER_INPUT" {
 			message = ""
+			if step.Source == "USER_EXPLICIT" {
+				hasUserRequest = true
+				userInput = ""
+				_ = json.Unmarshal(step.Content, &userInput)
+			}
 		}
 		if step.Type == "PLANNER_RESPONSE" && step.Source == "MODEL" {
 			message = ""
@@ -152,10 +161,39 @@ func antigravityAssistantMessage(path, conversationID string) (string, error) {
 	if err := scanner.Err(); err != nil {
 		return "", err
 	}
+	if !hasUserRequest {
+		return "", errAntigravityNoUserRequest
+	}
+	if len(expectedInput) > 0 {
+		if request, ok := strings.CutPrefix(userInput, "<USER_REQUEST>\n"); ok {
+			userInput, _, _ = strings.Cut(request, "\n</USER_REQUEST>")
+		}
+		if strings.TrimSpace(expectedInput[0]) == "" || strings.TrimSpace(userInput) != strings.TrimSpace(expectedInput[0]) {
+			return "", errors.New("Antigravity conversation does not match the submitted user input")
+		}
+	}
 	if strings.TrimSpace(message) == "" {
 		return "", errors.New("Antigravity transcript has no final assistant reply for the current turn")
 	}
 	return strings.TrimSpace(message), nil
+}
+
+func antigravityKnownSubagent(conversationID string) bool {
+	if !validCodexThreadID(conversationID) {
+		return false
+	}
+	path := filepath.Join(userHomeDir(), ".gemini", "antigravity-cli", "brain", conversationID, ".system_generated", "logs", "transcript_full.jsonl")
+	_, err := antigravityAssistantMessage(path, conversationID)
+	return errors.Is(err, errAntigravityNoUserRequest)
+}
+
+func antigravityCanReplaceSubagent(pinned, conversationID, input string) bool {
+	if !antigravityKnownSubagent(pinned) || !validCodexThreadID(conversationID) {
+		return false
+	}
+	path := filepath.Join(userHomeDir(), ".gemini", "antigravity-cli", "brain", conversationID, ".system_generated", "logs", "transcript_full.jsonl")
+	_, err := antigravityAssistantMessage(path, conversationID, input)
+	return err == nil
 }
 
 func antigravityConversationID(command string) string {

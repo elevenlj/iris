@@ -89,7 +89,7 @@ func TestAntigravityStopReadsOnlyCurrentConversationAndFinalTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(`{"type":"USER_INPUT","content":"hi"}
+	write(`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"hi"}
 {"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"final answer"}
 `)
 	var payload map[string]any
@@ -115,11 +115,22 @@ func TestAntigravityStopReadsOnlyCurrentConversationAndFinalTurn(t *testing.T) {
 			t.Fatalf("completed with background activity: %v", err)
 		}
 	}
+	rootTranscript, _ := os.ReadFile(path)
+	for _, child := range []string{
+		`{"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"subagent task"}`,
+		`{"type":"USER_INPUT","source":"SYSTEM_SDK","content":"subagent task"}`,
+	} {
+		write(child + "\n" + `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"reported to caller"}`)
+		if err := invoke(true); err != nil || calls != 0 {
+			t.Fatalf("subagent completed the Iris user turn: %v", err)
+		}
+	}
+	write(string(rootTranscript))
 	if err := invoke(true); err != nil || calls != 1 || payload["session_id"] != testAntigravityID || payload["last_assistant_message"] != "final answer" {
 		t.Fatalf("callback: %#v %v", payload, err)
 	}
 	write(`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"old reply"}
-{"type":"USER_INPUT","content":"next question"}
+{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"next question"}
 `)
 	if err := invoke(true); err == nil || calls != 1 {
 		t.Fatal("reused old turn reply")
@@ -127,11 +138,11 @@ func TestAntigravityStopReadsOnlyCurrentConversationAndFinalTurn(t *testing.T) {
 	if _, err := antigravityAssistantMessage(path, "other-conversation"); err == nil {
 		t.Fatal("read mismatched conversation")
 	}
-	write(`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"intermediate","tool_calls":[{}]}`)
+	write("{\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"content\":\"hi\"}\n" + `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"intermediate","tool_calls":[{}]}`)
 	if err := invoke(true); err == nil {
 		t.Fatal("published a tool-call step")
 	}
-	if err := writeFileAtomically(filepath.Join(logs, "transcript_full.jsonl"), []byte(`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"complete answer"}`), 0o600); err != nil {
+	if err := writeFileAtomically(filepath.Join(logs, "transcript_full.jsonl"), []byte("{\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"content\":\"hi\"}\n"+`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"complete answer"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := invoke(true); err != nil || payload["last_assistant_message"] != "complete answer" {
@@ -147,6 +158,48 @@ func TestAntigravityStopReadsOnlyCurrentConversationAndFinalTurn(t *testing.T) {
 	}
 	if _, err := antigravityAssistantMessage(filepath.Join(logs, "artifact.md"), testAntigravityID); err == nil {
 		t.Fatal("accepted arbitrary file as a transcript")
+	}
+}
+
+func TestAntigravityRepairsOnlyProvenSubagentBindings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	childID := "2247b29d-8fa0-4ebb-b816-85b6a5c6e3b7"
+	foreignID := "0e765eed-57fe-4c86-9a87-014ef4685ba0"
+	write := func(id, input string) {
+		t.Helper()
+		var lines []string
+		if input != "" {
+			data, _ := json.Marshal(map[string]string{"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "<USER_REQUEST>\n" + input + "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>metadata</ADDITIONAL_METADATA>"})
+			lines = append(lines, string(data))
+		}
+		lines = append(lines, `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"final answer"}`)
+		path := filepath.Join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript_full.jsonl")
+		if err := writeFileAtomically(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(childID, "")
+	write(testAntigravityID, "my request")
+	write(foreignID, "another request")
+	childResume, _ := pinAntigravityResumeCommand(AntigravityAgentCommand, childID)
+	if exactAgentResumeCommand(Session{LastAgentKind: "antigravity", LastAgentResumeCommand: childResume}) != "" {
+		t.Fatal("recovery still resumes known subagent")
+	}
+	m := NewManager(nil, nil)
+	rt := &RuntimeSession{manager: m, lastInputText: "my request", session: Session{ID: "agy", Live: true, Status: StatusRunning, RecoveryKey: "token", LastMode: SessionModeAgent, LastAgentKind: "antigravity", LastAgentStartCommand: AntigravityAgentCommand, LastAgentResumeCommand: childResume}}
+	m.sessions["agy"] = rt
+	defer rt.Close()
+	if _, accepted, err := m.CompleteAgentTurn(context.Background(), "agy", "token", foreignID, "foreign reply"); err != nil || accepted || rt.Snapshot().Status != StatusRunning {
+		t.Fatal("adopted unrelated primary conversation", err)
+	}
+	sess, accepted, err := m.CompleteAgentTurn(context.Background(), "agy", "token", testAntigravityID, "final answer")
+	if err != nil || !accepted || sess.Status != StatusWaiting || antigravityConversationID(sess.LastAgentResumeCommand) != testAntigravityID || rt.hookLastAssistantMessage != "final answer" {
+		t.Fatalf("failed to repair root completion: %#v %v %v", sess, accepted, err)
+	}
+	write(foreignID, "my request")
+	if _, accepted, err := m.CompleteAgentTurn(context.Background(), "agy", "token", foreignID, "foreign reply"); err != nil || accepted || antigravityConversationID(rt.Snapshot().LastAgentResumeCommand) != testAntigravityID {
+		t.Fatal("replaced a valid primary binding", err)
 	}
 }
 

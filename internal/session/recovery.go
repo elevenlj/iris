@@ -796,7 +796,7 @@ func exactAgentResumeCommand(sess Session) string {
 	command := strings.TrimSpace(sess.LastAgentResumeCommand)
 	switch strings.ToLower(strings.TrimSpace(sess.LastAgentKind)) {
 	case "antigravity":
-		if antigravityConversationID(command) != "" {
+		if id := antigravityConversationID(command); id != "" && !antigravityKnownSubagent(id) {
 			return command
 		}
 	case "codex", "traecli":

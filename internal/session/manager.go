@@ -4375,9 +4375,13 @@ func (rt *RuntimeSession) completeAgentTurn(ctx context.Context, token, agentSes
 	switch agentKind {
 	case "antigravity":
 		if pinned := antigravityConversationID(rt.session.LastAgentResumeCommand); pinned != "" && pinned != agentSessionID {
-			s := rt.session
-			rt.mu.Unlock()
-			return s, false, nil
+			if !antigravityCanReplaceSubagent(pinned, agentSessionID, rt.lastInputText) {
+				s := rt.session
+				rt.mu.Unlock()
+				log.Printf("agent completion ignored session=%s reason=foreign_antigravity_conversation", s.ID)
+				return s, false, nil
+			}
+			log.Printf("antigravity repaired subagent recovery session=%s old=%s primary=%s", rt.session.ID, pinned, agentSessionID)
 		}
 		if command, ok := pinAntigravityResumeCommand(rt.session.LastAgentStartCommand, agentSessionID); ok {
 			rt.session.LastAgentResumeCommand = command
