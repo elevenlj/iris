@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -1306,6 +1307,7 @@ type RuntimeSession struct {
 	terminal                          Terminal
 	process                           Waiter
 	output                            []byte
+	outputStartsInAlternateScreen     bool
 	roundReply                        []byte
 	visibleSnapshot                   string
 	visibleSnapshotSource             string
@@ -1462,6 +1464,16 @@ func (rt *RuntimeSession) OutputSnapshot() []byte {
 	cp := make([]byte, len(rt.output))
 	copy(cp, rt.output)
 	return cp
+}
+
+func (rt *RuntimeSession) TerminalReplaySnapshot() []byte {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	var replay []byte
+	if rt.outputStartsInAlternateScreen {
+		replay = append(replay, "\x1b[?1049h"...)
+	}
+	return append(replay, rt.output...)
 }
 
 func (rt *RuntimeSession) TerminalSize() (uint16, uint16) {
@@ -4245,7 +4257,17 @@ func (rt *RuntimeSession) HandleOutput(chunk []byte) {
 	}
 	rt.output = append(rt.output, cp...)
 	if len(rt.output) > maxOutputBytes {
-		rt.output = rt.output[len(rt.output)-maxOutputBytes:]
+		drop := len(rt.output) - maxOutputBytes
+		last, end := -1, drop
+		// Preserve alternate-screen mode when its escape sequence falls out of the replay window.
+		for _, sequence := range []string{"\x1b[?1049h", "\x1b[?1049l", "\x1bc"} {
+			pos := bytes.LastIndex(rt.output[:drop+len(sequence)-1], []byte(sequence))
+			if pos > last {
+				last, end = pos, pos+len(sequence)
+				rt.outputStartsInAlternateScreen = sequence == "\x1b[?1049h"
+			}
+		}
+		rt.output = rt.output[max(drop, end):]
 	}
 	controlOutput := rt.controlInputActive
 	restartOutput := rt.agentRestartPending

@@ -55,6 +55,23 @@ func TestAntigravityDiscoveryAndRecovery(t *testing.T) {
 	}
 }
 
+func TestAntigravityLaunchUsesAlternateScreenUnlessSettingsAreExplicit(t *testing.T) {
+	rt := &RuntimeSession{manager: NewManager(nil, nil)}
+	resume, _ := pinAntigravityResumeCommand(AntigravityAgentCommand, testAntigravityID)
+	for _, command := range []string{AntigravityAgentCommand, resume} {
+		got, err := rt.agentLaunchCommand(command)
+		if err != nil || got != command+` --settings '{"altScreenMode":"always"}'` {
+			t.Fatalf("launch %q: got %q, err=%v", command, got, err)
+		}
+	}
+	for _, command := range []string{`agy --settings '{"altScreenMode":"never"}'`, "agy --settings=/tmp/agy.json"} {
+		got, err := rt.agentLaunchCommand(command)
+		if err != nil || got != command {
+			t.Fatalf("launch %q: got %q, err=%v", command, got, err)
+		}
+	}
+}
+
 func TestAntigravityHookInstallation(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

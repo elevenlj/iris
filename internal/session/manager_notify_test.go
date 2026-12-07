@@ -1650,6 +1650,24 @@ func TestTerminalOutputSnapshotRetainsOneMiB(t *testing.T) {
 	}
 }
 
+func TestTerminalReplayRestoresAlternateScreenAfterTrimming(t *testing.T) {
+	rt := &RuntimeSession{manager: NewManager(nil, nil), controlInputActive: true}
+	const enter, leave = "\x1b[?1049h", "\x1b[?1049l"
+	block := strings.Repeat("x", maxOutputBytes-1)
+	rt.HandleOutput([]byte(enter[:4]))
+	rt.HandleOutput([]byte(enter[4:] + block))
+	if got := string(rt.TerminalReplaySnapshot()); got != enter+block {
+		t.Fatalf("replay did not restore alternate-screen entry: got %d bytes", len(got))
+	}
+	if got := string(rt.OutputSnapshot()); got != block {
+		t.Fatalf("raw snapshot contains replay escape: got %d bytes", len(got))
+	}
+	rt.HandleOutput([]byte(leave + block))
+	if got := string(rt.TerminalReplaySnapshot()); got != block {
+		t.Fatalf("replay did not honor alternate-screen exit: got %d bytes", len(got))
+	}
+}
+
 func TestTerminalOutputSnapshotIsUnaffectedByNotificationDiff(t *testing.T) {
 	rt := &RuntimeSession{
 		manager:                 NewManager(nil, nil),

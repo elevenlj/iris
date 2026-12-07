@@ -196,6 +196,7 @@ const ids = [
   "new-session",
   "session-name",
   "session-search",
+  "session-running-only",
   "quick-form",
   "quick-text",
   "quick-dialog",
@@ -370,6 +371,7 @@ function assertSnapshotRenderMetadata(message, bufferType = "unknown", atCapacit
 
 class FakeWebSocket {
   static OPEN = 1;
+  close() {}
 }
 
 const context = {
@@ -581,6 +583,19 @@ assert.equal(app.terminalWebSocketURL("sess-1"), "ws://localhost:8080/api/sessio
 context.location.search = "";
 assert.equal(app.standardTerminal.fontSize, 13);
 assert.equal(app.standardTerminal.lineHeight, 1.2);
+
+context.connectWS("sess-1");
+const terminalOutput = [];
+app.state.term.write = (chunk, done) => {
+  terminalOutput.push(chunk);
+  done();
+};
+const terminalBytes = new TextEncoder().encode("中文");
+app.state.socket.onmessage({ data: terminalBytes.buffer.slice(0, 2) });
+app.state.socket.onmessage({ data: JSON.stringify({ type: "terminal_resize", cols: 120, rows: 36 }) });
+app.state.socket.onmessage({ data: terminalBytes.buffer.slice(2) });
+await app.state.pendingTerminalWrite;
+assert.equal(terminalOutput.join(""), "中文", "terminal output should preserve UTF-8 across WebSocket frames");
 
 await app.loadConfig();
 assert.equal(elements["cfg-auto-start-enabled"].checked, true, "automatic startup should render enabled by default");
@@ -1210,6 +1225,26 @@ app.state.sessions[0].status = "waiting";
 app.renderSessions();
 assert.equal(elements["active-title"].textContent, "A（waiting）", "session refresh should update the active title status");
 assert.equal(card.querySelector(".notify-input"), null, "notification checkbox must not exist");
+
+app.state.sessions.push({ id: "sess-2", name: "B", status: "running", live: true });
+const runningFilter = elements["session-running-only"];
+const sessionSearch = elements["session-search"];
+runningFilter.checked = true;
+runningFilter.onchange();
+assert.equal(elements["session-count"].textContent, "1");
+assert.equal(elements.sessions.children[0].querySelector(".session-name").textContent, "B");
+assert.equal(elements["active-title"].textContent, "A（waiting）", "filtering the list should not close the current terminal");
+sessionSearch.oninput({ target: { value: " A " } });
+assert.equal(elements["session-count"].textContent, "0", "keyword and running filters should both apply");
+app.state.sessions[0].status = "running";
+app.renderSessions();
+assert.equal(elements["session-count"].textContent, "1", "status changes should update filtered results");
+app.state.sessions[0].status = "waiting";
+runningFilter.checked = false;
+runningFilter.onchange();
+assert.equal(elements["session-count"].textContent, "1", "turning off the running filter should restore a waiting match");
+sessionSearch.oninput({ target: { value: "" } });
+app.state.sessions.pop();
 
 await app.loadConfig();
 elements["cfg-default-workspace-dir"].value = "/data00/home/lijun.eleven/bytebot_robot_biz";

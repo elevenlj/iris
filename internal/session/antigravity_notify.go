@@ -196,6 +196,17 @@ func antigravityCanReplaceSubagent(pinned, conversationID, input string) bool {
 	return err == nil
 }
 
+func antigravityTerminalCommand(command string) string {
+	for _, arg := range shellFields(command) {
+		flag, _, _ := strings.Cut(arg, "=")
+		if flag == "--settings" || flag == "-settings" || flag == "--" {
+			return command
+		}
+	}
+	// Inline redraws can leave duplicate rows when the browser terminal is resized.
+	return strings.TrimSpace(command) + ` --settings '{"altScreenMode":"always"}'`
+}
+
 func antigravityConversationID(command string) string {
 	argv := shellFields(command)
 	for i, arg := range argv {

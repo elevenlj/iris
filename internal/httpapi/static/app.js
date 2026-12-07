@@ -76,8 +76,10 @@ async function loadSessions() {
 
 function visibleSessions() {
   const q = state.search.trim().toLowerCase();
+  const runningOnly = $("session-running-only").checked;
   return state.sessions.filter((s) => {
     if (!s.live || s.status === "exited" || s.status === "failed") return false;
+    if (runningOnly && s.status !== "running") return false;
     if (!q) return true;
     return `${s.name} ${s.id} ${s.status}`.toLowerCase().includes(q);
   });
@@ -85,8 +87,9 @@ function visibleSessions() {
 
 function renderSessions() {
   $("sessions").innerHTML = "";
-  $("session-count").textContent = String(visibleSessions().length);
-  for (const s of visibleSessions()) {
+  const sessions = visibleSessions();
+  $("session-count").textContent = String(sessions.length);
+  for (const s of sessions) {
     const el = document.createElement("article");
     el.className = `session session-${s.status} ${state.active === s.id ? "active" : ""}`;
     const updated = new Date(s.updated_at).toLocaleString();
@@ -227,12 +230,14 @@ function connectWS(id) {
   const ws = new WebSocket(terminalWebSocketURL(id));
   const term = state.term;
   const generation = state.terminalGeneration;
+  const decoder = new TextDecoder();
   state.socket = ws;
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     if (!isHeadlessMode()) resizeTerm();
   };
   ws.onmessage = (ev) => {
+    if (state.socket !== ws) return;
     if (typeof ev.data === "string") {
       try {
         const msg = JSON.parse(ev.data);
@@ -246,7 +251,7 @@ function connectWS(id) {
         }
       } catch {}
     }
-    const text = typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data);
+    const text = typeof ev.data === "string" ? ev.data : decoder.decode(ev.data, { stream: true });
     void writeTerminal(text);
   };
   ws.onclose = () => setTimeout(loadSessions, 300);
@@ -2243,6 +2248,7 @@ $("session-search").oninput = (ev) => {
   state.search = ev.target.value;
   renderSessions();
 };
+$("session-running-only").onchange = renderSessions;
 
 
 $("config-open").onclick = async () => {

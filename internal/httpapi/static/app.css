@@ -149,11 +149,32 @@ textarea {
 }
 
 
+.session-filters {
+  display: grid;
+  gap: 6px;
+  margin: 22px 18px 12px;
+}
+
 .search {
-  margin: 22px 18px 20px;
-  width: calc(100% - 36px);
   padding: 10px 12px;
   background: #f0f2eb;
+}
+
+.session-running-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  width: fit-content;
+  padding: 0 5px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.session-running-filter input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent);
 }
 .sidebar > .bot-title { margin:0 23px; }
 .sidebar > .bot-add { margin:10px 23px 0; font-size:11px; }

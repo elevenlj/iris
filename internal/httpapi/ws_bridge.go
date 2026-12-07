@@ -60,7 +60,7 @@ func serveWS(w http.ResponseWriter, r *http.Request, rt *session.RuntimeSession)
 			return
 		}
 	}
-	_ = conn.WriteMessage(websocket.BinaryMessage, rt.OutputSnapshot())
+	_ = conn.WriteMessage(websocket.BinaryMessage, rt.TerminalReplaySnapshot())
 	ch, cancel := rt.SubscribeWithMode(headless)
 	b.subscriber = ch
 	defer cancel()

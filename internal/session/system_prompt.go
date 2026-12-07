@@ -26,6 +26,9 @@ func (rt *RuntimeSession) agentLaunchCommand(command string) (string, error) {
 	prompt := rt.manager.systemPrompt
 	rt.manager.mu.RUnlock()
 	kind := agentKindForCommand(command, "")
+	if kind == "antigravity" {
+		command = antigravityTerminalCommand(command)
+	}
 	if isAidenCodexCommand(command) {
 		// Aiden rejects developer_instructions via -c. Use the existing
 		// first-request path, including after an exact-thread resume.

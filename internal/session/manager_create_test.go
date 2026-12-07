@@ -139,7 +139,7 @@ func TestCreateSessionStartsAidenBuiltins(t *testing.T) {
 		runtimeKind string
 	}{
 		{kind: "aiden", command: AidenAgentCommand, runtimeKind: "aiden"},
-		{kind: "antigravity", command: AntigravityAgentCommand, runtimeKind: "antigravity"},
+		{kind: "antigravity", command: AntigravityAgentCommand + ` --settings '{"altScreenMode":"always"}'`, runtimeKind: "antigravity"},
 		{kind: "aiden-codex", command: AidenCodexAgentCommand, runtimeKind: "codex"},
 		{kind: "aiden-claude", command: AidenClaudeAgentCommand, runtimeKind: "claude"},
 	} {
