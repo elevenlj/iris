@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -22,6 +23,7 @@ type AgentUpgradeResult struct {
 type agentUpgradeRunner interface {
 	LookPath(string) (string, error)
 	Run(context.Context, string, ...string) (string, error)
+	Update(context.Context, string, string, string) (string, error)
 }
 
 type execAgentUpgradeRunner struct{}
@@ -59,6 +61,15 @@ func (execAgentUpgradeRunner) Run(ctx context.Context, name string, args ...stri
 	cmd.Stderr = &output
 	err := cmd.Run()
 	return strings.TrimSpace(output.String()), err
+}
+
+func (runner execAgentUpgradeRunner) Update(ctx context.Context, kind, executable, before string) (string, error) {
+	if kind == "codex" && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") {
+		if packageDir := codexNPMPackageDir(executable); packageDir != "" {
+			return updateCodexNPMPackage(ctx, runner, executable, packageDir, before)
+		}
+	}
+	return runner.Run(ctx, executable, "update")
 }
 
 func agentUpgradeEnvironment() []string {
@@ -117,7 +128,7 @@ func upgradeAgentCLIs(ctx context.Context, sessions []Session, configured AgentC
 			continue
 		}
 		before, beforeErr := runner.Run(ctx, resolved, "--version")
-		output, updateErr := runner.Run(ctx, resolved, "update")
+		output, updateErr := runner.Update(ctx, kind, resolved, before)
 		after, afterErr := runner.Run(ctx, resolved, "--version")
 		result := AgentUpgradeResult{Kind: kind, BeforeVersion: before, AfterVersion: after, Output: output}
 		result.Err = errors.Join(beforeErr, updateErr, afterErr)
@@ -133,8 +144,7 @@ func startupAgentUpgradeKinds(sessions []Session, configured AgentConfig) []stri
 		if kind != "codex" && kind != "claude" && kind != "aiden" {
 			kind = recognizedUpgradeableAgentKind(command)
 		}
-		// Codex updates can replace its global npm install before startup can recover sessions.
-		if kind == "claude" || kind == "aiden" {
+		if kind == "codex" || kind == "claude" || kind == "aiden" {
 			kinds[kind] = true
 		}
 	}
@@ -180,6 +190,8 @@ func recognizedUpgradeableAgentKind(command string) string {
 
 func agentUpgradeExecutable(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "codex":
+		return "codex"
 	case "claude":
 		return "claude"
 	case "aiden":

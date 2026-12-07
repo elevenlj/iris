@@ -33,7 +33,11 @@ func (r *recordingAgentUpgradeRunner) Run(ctx context.Context, name string, args
 	return "updated", nil
 }
 
-func TestStartupAgentUpgradeKindsExcludesCodex(t *testing.T) {
+func (r *recordingAgentUpgradeRunner) Update(ctx context.Context, _, executable, _ string) (string, error) {
+	return r.Run(ctx, executable, "update")
+}
+
+func TestStartupAgentUpgradeKindsIncludesCodex(t *testing.T) {
 	sessions := []Session{
 		{Live: true, LastMode: SessionModeAgent, LastAgentKind: "codex", LastAgentStartCommand: "codex --yolo"},
 		{Live: true, LastMode: SessionModeAgent, LastAgentKind: "custom", LastAgentStartCommand: "/opt/homebrew/bin/codex --yolo"},
@@ -43,7 +47,7 @@ func TestStartupAgentUpgradeKindsExcludesCodex(t *testing.T) {
 		{Live: true, LastMode: SessionModeAgent, LastAgentKind: "aiden", LastAgentStartCommand: AidenAgentCommand},
 	}
 	got := startupAgentUpgradeKinds(sessions, AgentConfig{Kind: "custom", Command: "other-agent"})
-	if want := []string{"aiden", "claude"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"aiden", "claude", "codex"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("upgrade kinds = %#v, want %#v", got, want)
 	}
 }
@@ -56,12 +60,13 @@ func TestUpgradeAgentCLIsRunsOneUpgradePerInstalledAgent(t *testing.T) {
 		{Live: true, LastMode: SessionModeAgent, LastAgentKind: "claude", LastAgentStartCommand: "claude"},
 		{Live: true, LastMode: SessionModeAgent, LastAgentKind: "claude", LastAgentStartCommand: "claude --continue"},
 	}, AgentConfig{Kind: "codex", Command: "codex"}, runner)
-	if len(results) != 2 {
+	if len(results) != 3 {
 		t.Fatalf("upgrade results = %#v", results)
 	}
 	wantCalls := []string{
 		"/bin/aiden --version", "/bin/aiden update", "/bin/aiden --version",
 		"/bin/claude --version", "/bin/claude update", "/bin/claude --version",
+		"/bin/codex --version", "/bin/codex update", "/bin/codex --version",
 	}
 	if !reflect.DeepEqual(runner.calls, wantCalls) {
 		t.Fatalf("upgrade calls = %#v, want %#v", runner.calls, wantCalls)
