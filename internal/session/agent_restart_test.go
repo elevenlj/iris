@@ -200,11 +200,11 @@ func TestRestartAgentFollowUpTimesOutWithoutNewComposer(t *testing.T) {
 	status := rt.session.Status
 	content := rt.lastNotifiedContent
 	rt.mu.Unlock()
-	if status != StatusWaiting || !strings.Contains(content, "上下文恢复指令发送失败") {
+	if status != StatusWaiting || !strings.Contains(content, "等待 Agent 就绪超时") {
 		t.Fatalf("timed-out restart state: status=%s content=%q", status, content)
 	}
 	notes := waitForRunningNotes(t, notifier, 1)
-	if len(notes) != 1 || notes[0].MessageID != "bot-card" || !strings.Contains(notes[0].Content, "上下文恢复指令发送失败") || notes[0].Running {
+	if len(notes) != 1 || notes[0].MessageID != "bot-card" || !strings.Contains(notes[0].Content, "等待 Agent 就绪超时") || notes[0].Running {
 		t.Fatalf("timed-out restart notification = %#v", notes)
 	}
 }

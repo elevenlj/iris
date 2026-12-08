@@ -68,6 +68,13 @@ func TestFilterTerminalResponsesKeepsUserNavigationInput(t *testing.T) {
 	}
 }
 
+func TestFilterTerminalResponsesDropsModeReportsDuringRestart(t *testing.T) {
+	in := []byte("\x1b[?1007;0$y\x1b[?2004;2$y\x1b[4;1$ycodex\x1b[Cy")
+	if got := string(filterTerminalResponses(in)); got != "codex\x1b[Cy" {
+		t.Fatalf("terminal mode reports must not reach the shell: %q", got)
+	}
+}
+
 func TestWebSubmitPassesSnapshotOriginToStructuredInput(t *testing.T) {
 	terminal := newWSBridgeTestTerminal()
 	manager := session.NewManager(nil, wsBridgeTestLauncher{terminal: terminal})

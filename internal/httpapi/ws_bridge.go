@@ -195,6 +195,10 @@ func terminalResponseCSIEnd(data []byte, start int) (int, bool) {
 	for i := start; i < len(data); i++ {
 		b := data[i]
 		if b >= 0x40 && b <= 0x7e {
+			// Mode reports (CSI Ps;Pm $ y) are terminal replies, including when replayed during restart.
+			if b == 'y' && data[i-1] == '$' {
+				return i, true
+			}
 			return i, isTerminalResponseCSIFinal(b)
 		}
 		if !isCSIParamByte(b) && !(b >= 0x20 && b <= 0x2f) {

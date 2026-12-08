@@ -1882,7 +1882,7 @@ func (rt *RuntimeSession) restartAgentAfterConfirmedExit(terminal Terminal, laun
 			return
 		}
 		if !rt.waitForRestartedAgentComposer(agentKind, baselineSnapshotVersion, baselineHistorySize, agentRestartContextTimeout) {
-			rt.finishAgentRestartContextFailure("Agent 已重启，但上下文恢复指令发送失败。")
+			rt.finishAgentRestartContextFailure("等待 Agent 就绪超时，上下文恢复指令尚未发送。")
 			log.Printf("agent restart context follow-up timed out session=%s agent=%s", rt.Snapshot().ID, agentKind)
 			return
 		}
