@@ -1207,6 +1207,7 @@ app.state.sessions = [{
   status: "running",
   live: true,
   updated_at: new Date().toISOString(),
+  last_used_at: "2026-12-06T03:00:00Z",
   notify_on_waiting: false,
   notifications_available: true,
   lark_chat_id: "oc_current",
@@ -1226,7 +1227,10 @@ app.renderSessions();
 assert.equal(elements["active-title"].textContent, "A（waiting）", "session refresh should update the active title status");
 assert.equal(card.querySelector(".notify-input"), null, "notification checkbox must not exist");
 
-app.state.sessions.push({ id: "sess-2", name: "B", status: "running", live: true });
+app.state.sessions.push({ id: "sess-2", name: "B", status: "running", live: true, created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-02T00:00:00Z", last_used_at: "2026-12-07T00:00:00Z" });
+app.state.sessions[0].created_at = "2026-12-05T00:00:00Z";
+app.renderSessions();
+assert.equal(elements.sessions.children[0].querySelector(".session-name").textContent, "B", "the most recently used session should precede newer and more recently updated sessions");
 const runningFilter = elements["session-running-only"];
 const sessionSearch = elements["session-search"];
 runningFilter.checked = true;

@@ -9,6 +9,43 @@ import (
 	"github.com/elevenlj/iris/internal/session"
 )
 
+func TestSessionLastUsedMigrationAndUpdates(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "iris.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	created := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	previousUse := created.Add(time.Hour)
+	sess := session.Session{ID: "old", CreatedAt: created, UpdatedAt: previousUse}
+	if err := st.CreateSession(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, "ALTER TABLE sessions DROP COLUMN last_used_at"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.ListSessions(ctx)
+	if err != nil || len(list) != 1 || !list[0].LastUsedAt.Equal(previousUse) {
+		t.Fatalf("migrated sessions = %#v, err = %v", list, err)
+	}
+	manualUse := previousUse.Add(time.Hour)
+	if err := st.UpdateSessionLastUsed(ctx, sess.ID, manualUse); err != nil {
+		t.Fatal(err)
+	}
+	sess.UpdatedAt = manualUse.Add(time.Hour)
+	if err := st.UpdateSession(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := st.GetSession(ctx, sess.ID)
+	if err != nil || !ok || !got.LastUsedAt.Equal(manualUse) || !got.UpdatedAt.Equal(sess.UpdatedAt) {
+		t.Fatalf("background update changed recent-use order: %#v, err = %v", got, err)
+	}
+}
+
 func TestSQLitePersistsLarkContactBindings(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "iris.db"))
 	if err != nil {

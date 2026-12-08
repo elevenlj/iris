@@ -69,7 +69,7 @@ async function loadSessions() {
   if (!state.active) {
     const requestedID = new URLSearchParams(location.search).get("session");
     const requested = requestedID ? state.sessions.find((s) => s.id === requestedID && s.live) : null;
-    const firstLive = requested || state.sessions.find((s) => s.live);
+    const firstLive = requested || visibleSessions()[0];
     if (firstLive) selectSession(firstLive.id);
   }
 }
@@ -82,7 +82,11 @@ function visibleSessions() {
     if (runningOnly && s.status !== "running") return false;
     if (!q) return true;
     return `${s.name} ${s.id} ${s.status}`.toLowerCase().includes(q);
-  });
+  }).sort((a, b) => sessionUsedTime(b) - sessionUsedTime(a));
+}
+
+function sessionUsedTime(session) {
+  return Date.parse(session.last_used_at || session.updated_at) || 0;
 }
 
 function renderSessions() {
@@ -92,7 +96,7 @@ function renderSessions() {
   for (const s of sessions) {
     const el = document.createElement("article");
     el.className = `session session-${s.status} ${state.active === s.id ? "active" : ""}`;
-    const updated = new Date(s.updated_at).toLocaleString();
+    const updated = new Date(sessionUsedTime(s)).toLocaleString();
     el.innerHTML = `
       <button class="session-select" type="button" aria-pressed="${state.active === s.id}">
       <span class="session-head"><span class="session-name"></span></span>
@@ -106,7 +110,7 @@ function renderSessions() {
       ev.stopPropagation();
       await deleteSession(s.id);
     };
-    el.querySelector(".session-select").onclick = () => selectSession(s.id);
+    el.querySelector(".session-select").onclick = () => selectSession(s.id, true);
     $("sessions").appendChild(el);
   }
   renderActiveTitle();
@@ -210,13 +214,13 @@ function queueTerminalInput(data) {
   return state.terminalInputQueue;
 }
 
-function selectSession(id) {
+function selectSession(id, markUsed = false) {
   const sess = state.sessions.find((s) => s.id === id);
   if (!sess) return;
   state.active = id;
   renderSessions();
   if (sess.live) {
-    connectWS(id);
+    connectWS(id, markUsed);
   } else {
     if (state.socket) state.socket.close();
     initTerminal();
@@ -224,7 +228,7 @@ function selectSession(id) {
   }
 }
 
-function connectWS(id) {
+function connectWS(id, markUsed) {
   if (state.socket) state.socket.close();
   initTerminal();
   const ws = new WebSocket(terminalWebSocketURL(id));
@@ -234,7 +238,10 @@ function connectWS(id) {
   state.socket = ws;
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
-    if (!isHeadlessMode()) resizeTerm();
+    if (!isHeadlessMode() && state.socket === ws) {
+      if (markUsed) sendWSOnSocket(ws, { type: "session_used" });
+      resizeTerm();
+    }
   };
   ws.onmessage = (ev) => {
     if (state.socket !== ws) return;

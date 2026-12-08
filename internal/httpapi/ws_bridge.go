@@ -114,6 +114,10 @@ func (b *wsBridge) readClient() {
 
 func (b *wsBridge) handleClientMessage(msg clientMessage) {
 	switch msg.Type {
+	case "session_used":
+		if !b.headless {
+			_ = b.rt.MarkUsed()
+		}
 	case "input":
 		if b.headless {
 			return

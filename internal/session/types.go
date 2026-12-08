@@ -24,6 +24,7 @@ type Session struct {
 	Status                 string    `json:"status"`
 	CreatedAt              time.Time `json:"created_at"`
 	UpdatedAt              time.Time `json:"updated_at"`
+	LastUsedAt             time.Time `json:"last_used_at"`
 	ExitCode               *int      `json:"exit_code"`
 	Live                   bool      `json:"live"`
 	NotifyOnWaiting        bool      `json:"notify_on_waiting"`

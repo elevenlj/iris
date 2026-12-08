@@ -62,6 +62,7 @@ const (
 type Store interface {
 	CreateSession(context.Context, Session) error
 	UpdateSession(context.Context, Session) error
+	UpdateSessionLastUsed(context.Context, string, time.Time) error
 	ListSessions(context.Context) ([]Session, error)
 	GetSession(context.Context, string) (Session, bool, error)
 	DeleteSession(context.Context, string) error
@@ -542,6 +543,7 @@ func (m *Manager) createSession(ctx context.Context, name string, seed Session, 
 		Status:                 StatusRunning,
 		CreatedAt:              now,
 		UpdatedAt:              now,
+		LastUsedAt:             now,
 		Live:                   true,
 		RecoveryKey:            newRecoveryKey(),
 		LastMode:               SessionModeShell,
@@ -1432,6 +1434,21 @@ func (rt *RuntimeSession) Snapshot() Session {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	return rt.session
+}
+
+func (rt *RuntimeSession) MarkUsed() error {
+	rt.mu.Lock()
+	if rt.closed || !rt.session.Live {
+		rt.mu.Unlock()
+		return io.ErrClosedPipe
+	}
+	rt.session.LastUsedAt = time.Now().UTC()
+	id, used := rt.session.ID, rt.session.LastUsedAt
+	rt.mu.Unlock()
+	if rt.manager.store == nil {
+		return nil
+	}
+	return rt.manager.store.UpdateSessionLastUsed(context.Background(), id, used)
 }
 
 func (rt *RuntimeSession) ShouldQueueInputWhileRunning() bool {
@@ -3484,6 +3501,7 @@ func (rt *RuntimeSession) markInputActivityLockedWithPreviousRoundState(submitte
 	}
 	rt.session.Status = StatusRunning
 	rt.session.UpdatedAt = time.Now().UTC()
+	rt.session.LastUsedAt = rt.session.UpdatedAt
 	rt.stateVersion++
 	rt.notifyVersion++
 	rt.stopNotifyTimerLocked()

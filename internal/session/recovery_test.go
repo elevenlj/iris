@@ -508,6 +508,13 @@ func (s *memoryStore) UpdateSession(_ context.Context, sess Session) error {
 	return nil
 }
 
+func (s *memoryStore) UpdateSessionLastUsed(_ context.Context, id string, used time.Time) error {
+	sess := s.sessions[id]
+	sess.LastUsedAt = used
+	s.sessions[id] = sess
+	return nil
+}
+
 func (s *memoryStore) ListSessions(context.Context) ([]Session, error) {
 	out := make([]Session, 0, len(s.sessions))
 	for _, sess := range s.sessions {
