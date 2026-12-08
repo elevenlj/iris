@@ -188,8 +188,21 @@ func DetectTerminalMenu(text, sessionID string, version, snapshotVersion int64) 
 	if strings.Contains(footerText, "esc") {
 		options = append(options, TerminalInteractionOption{ID: "cancel", Label: "返回 / 取消", Input: "\x1b"})
 	}
+	return newTerminalMenu(sessionID, title, version, snapshotVersion, options)
+}
+
+func newTerminalMenu(sessionID, title string, version, snapshotVersion int64, options []TerminalInteractionOption) *TerminalInteraction {
 	fingerprint := terminalInteractionFingerprint(TerminalInteractionMenu, title, options)
 	return &TerminalInteraction{ID: "ti_" + notifyContentHash(fmt.Sprintf("%s:%d:%s", sessionID, version, fingerprint))[:20], Kind: TerminalInteractionMenu, Title: sanitizeForLarkAudit(title), Fingerprint: fingerprint, NotifyVersion: version, SnapshotVersion: snapshotVersion, Options: options}
+}
+
+func detectAgentTerminalMenu(text, sessionID, agentKind string, version, snapshotVersion int64) *TerminalInteraction {
+	if agentKind == "antigravity" {
+		if menu, recognized := detectAntigravityTerminalMenu(text, sessionID, version, snapshotVersion); recognized {
+			return menu
+		}
+	}
+	return DetectTerminalMenu(text, sessionID, version, snapshotVersion)
 }
 
 func (rt *RuntimeSession) activeTerminalMenuLocked() *TerminalInteraction {
@@ -200,7 +213,8 @@ func (rt *RuntimeSession) activeTerminalMenuLocked() *TerminalInteraction {
 	if rt.visibleSnapshotStaleForCurrentRoundLocked() {
 		return nil
 	}
-	return DetectTerminalMenu(rt.visibleSnapshot, rt.session.ID, rt.notifyVersion, rt.visibleSnapshotVersion)
+	kind := agentKindForCommand(rt.session.LastAgentStartCommand, rt.session.LastAgentKind)
+	return detectAgentTerminalMenu(rt.visibleSnapshot, rt.session.ID, kind, rt.notifyVersion, rt.visibleSnapshotVersion)
 }
 
 // Only request a rendered snapshot here. Raw PTY output never authorizes a selection.

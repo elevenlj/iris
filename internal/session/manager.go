@@ -2861,7 +2861,7 @@ func parseSnapshotSourceContinuity(source string) snapshotSourceContinuity {
 
 func startupAgentComposerReady(snapshot, source, agentKind string) bool {
 	agentKind = strings.ToLower(strings.TrimSpace(agentKind))
-	if DetectTerminalMenu(snapshot, "", 0, 0) != nil {
+	if detectAgentTerminalMenu(snapshot, "", agentKind, 0, 0) != nil {
 		return false
 	}
 	if _, menu := workspaceTrustMenu(snapshot, source, agentKind); menu {
