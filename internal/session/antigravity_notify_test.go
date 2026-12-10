@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testAntigravityID = "ec33ebf9-0cba-4100-8142-c61503f6c587"
@@ -152,7 +153,7 @@ func TestAntigravityStopReadsOnlyCurrentConversationAndFinalTurn(t *testing.T) {
 	if err := invoke(true); err == nil || calls != 1 {
 		t.Fatal("reused old turn reply")
 	}
-	if _, err := antigravityAssistantMessage(path, "other-conversation"); err == nil {
+	if _, err := readAntigravityTurn(path, "other-conversation"); err == nil {
 		t.Fatal("read mismatched conversation")
 	}
 	write("{\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"content\":\"hi\"}\n" + `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"intermediate","tool_calls":[{}]}`)
@@ -170,11 +171,68 @@ func TestAntigravityStopReadsOnlyCurrentConversationAndFinalTurn(t *testing.T) {
 	if err := invoke(true); err != nil || payload["session_id"] != testAntigravityID || payload["last_assistant_message"] != "complete answer" {
 		t.Fatal("rejected native full-transcript callback", err)
 	}
-	if _, err := antigravityAssistantMessage(path, "01a0c73d-600f-7343-8c84-3f9cbb15317f"); err == nil {
+	if _, err := readAntigravityTurn(path, "01a0c73d-600f-7343-8c84-3f9cbb15317f"); err == nil {
 		t.Fatal("full transcript bypassed conversation identity validation")
 	}
-	if _, err := antigravityAssistantMessage(filepath.Join(logs, "artifact.md"), testAntigravityID); err == nil {
+	if _, err := readAntigravityTurn(filepath.Join(logs, "artifact.md"), testAntigravityID); err == nil {
 		t.Fatal("accepted arbitrary file as a transcript")
+	}
+}
+
+func TestAntigravityStopDoesNotCompleteNewFeishuQuestionWithPreviousReply(t *testing.T) {
+	submitted := time.Date(2026, 12, 10, 2, 48, 29, 180_000_000, time.UTC)
+	question := "做一个 Orca 的调研报告"
+	manager := NewManager(nil, nil)
+	rt := &RuntimeSession{
+		manager: manager, hookRoundSubmittedAt: submitted, lastInputText: question, notificationInputMessageID: "new-feishu-question",
+		session: Session{ID: "agy", Live: true, Status: StatusRunning, RecoveryKey: "token", LastMode: SessionModeAgent, LastAgentKind: "antigravity", LastAgentStartCommand: AntigravityAgentCommand},
+	}
+	manager.sessions["agy"] = rt
+	defer rt.Close()
+
+	path := filepath.Join(t.TempDir(), testAntigravityID, ".system_generated", "logs", "transcript_full.jsonl")
+	event, err := json.Marshal(map[string]any{"fullyIdle": true, "conversationId": testAntigravityID, "transcriptPath": path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := make(chan bool, 1)
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, accepted, err := manager.CompleteAgentTurnForTurn(r.Context(), "agy", r.Header.Get("X-Iris-Agent-Token"), payload["session_id"], payload["turn-id"], payload["last_assistant_message"])
+		if err != nil {
+			t.Error(err)
+		}
+		attempt <- accepted
+	}))
+	defer host.Close()
+	t.Setenv("IRIS_API_URL", host.URL)
+	t.Setenv("IRIS_SESSION_ID", "agy")
+	t.Setenv("IRIS_SESSION_TOKEN", "token")
+
+	complete := func(started time.Time, input, reply string) bool {
+		t.Helper()
+		request, _ := json.Marshal(map[string]any{"type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": started, "content": "<USER_REQUEST>\n" + input + "\n</USER_REQUEST>"})
+		response, _ := json.Marshal(map[string]any{"type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE", "content": reply})
+		if err := writeFileAtomically(path, []byte(string(request)+"\n"+string(response)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := RunAntigravityStopHook(strings.NewReader(string(event))); err != nil {
+			t.Fatal(err)
+		}
+		return <-attempt
+	}
+	for _, old := range []time.Time{submitted.Truncate(time.Second).Add(-time.Second), submitted.Truncate(time.Second)} {
+		if complete(old, larkAgentContextPrompt, "已读取当前飞书会话") || rt.Snapshot().Status != StatusRunning || rt.hookLastAssistantMessage != "" {
+			t.Fatal("initialization completion replaced the new question")
+		}
+	}
+	if !complete(submitted.Truncate(time.Second), question, "Orca 调研报告") || rt.Snapshot().Status != StatusWaiting || rt.hookLastAssistantMessage != "Orca 调研报告" {
+		t.Fatal("did not complete the question with its own reply")
 	}
 }
 

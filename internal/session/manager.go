@@ -4353,7 +4353,7 @@ func (m *Manager) CompleteAgentTurn(ctx context.Context, sessionID, token, agent
 	return m.CompleteAgentTurnForTurn(ctx, sessionID, token, agentSessionID, "", lastAssistantMessage, backgroundPending...)
 }
 
-// CompleteAgentTurnForTurn carries the native Codex turn identity through to validation.
+// CompleteAgentTurnForTurn carries the agent's turn identity through to validation.
 func (m *Manager) CompleteAgentTurnForTurn(ctx context.Context, sessionID, token, agentSessionID, turnID, lastAssistantMessage string, backgroundPending ...*bool) (Session, bool, error) {
 	rt, ok := m.GetRuntime(strings.TrimSpace(sessionID))
 	if !ok {
@@ -4414,6 +4414,16 @@ func (rt *RuntimeSession) completeAgentTurn(ctx context.Context, token, agentSes
 	pinnedRecovery := false
 	switch agentKind {
 	case "antigravity":
+		input := ""
+		if rt.notificationInputMessageID != "" {
+			input = rt.lastInputText
+		}
+		if !rt.hookRoundSubmittedAt.IsZero() && !matchesAntigravityTurn(turnID, rt.hookRoundSubmittedAt, input) {
+			s := rt.session
+			rt.mu.Unlock()
+			log.Printf("agent completion ignored session=%s reason=stale_antigravity_turn", s.ID)
+			return s, false, nil
+		}
 		if pinned := antigravityConversationID(rt.session.LastAgentResumeCommand); pinned != "" && pinned != agentSessionID {
 			if !antigravityCanReplaceSubagent(pinned, agentSessionID, rt.lastInputText) {
 				s := rt.session
