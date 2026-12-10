@@ -179,22 +179,19 @@ func TestAntigravityStopReadsOnlyCurrentConversationAndFinalTurn(t *testing.T) {
 	}
 }
 
-func TestAntigravityStopDoesNotCompleteNewFeishuQuestionWithPreviousReply(t *testing.T) {
+func TestAntigravityStopNotifiesOnlyForTheCurrentFeishuQuestion(t *testing.T) {
 	submitted := time.Date(2026, 12, 10, 2, 48, 29, 180_000_000, time.UTC)
 	question := "做一个 Orca 的调研报告"
-	manager := NewManager(nil, nil)
+	notifier := &recordingNotifier{}
+	manager := NewManager(nil, nil, WithNotifier(notifier))
 	rt := &RuntimeSession{
 		manager: manager, hookRoundSubmittedAt: submitted, lastInputText: question, notificationInputMessageID: "new-feishu-question",
-		session: Session{ID: "agy", Live: true, Status: StatusRunning, RecoveryKey: "token", LastMode: SessionModeAgent, LastAgentKind: "antigravity", LastAgentStartCommand: AntigravityAgentCommand},
+		session: Session{ID: "agy", Live: true, Status: StatusRunning, NotifyOnWaiting: true, RecoveryKey: "token", LastMode: SessionModeAgent, LastAgentKind: "antigravity", LastAgentStartCommand: AntigravityAgentCommand},
 	}
 	manager.sessions["agy"] = rt
 	defer rt.Close()
 
 	path := filepath.Join(t.TempDir(), testAntigravityID, ".system_generated", "logs", "transcript_full.jsonl")
-	event, err := json.Marshal(map[string]any{"fullyIdle": true, "conversationId": testAntigravityID, "transcriptPath": path})
-	if err != nil {
-		t.Fatal(err)
-	}
 	attempt := make(chan bool, 1)
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]string
@@ -203,7 +200,14 @@ func TestAntigravityStopDoesNotCompleteNewFeishuQuestionWithPreviousReply(t *tes
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		_, accepted, err := manager.CompleteAgentTurnForTurn(r.Context(), "agy", r.Header.Get("X-Iris-Agent-Token"), payload["session_id"], payload["turn-id"], payload["last_assistant_message"])
+		var accepted bool
+		var err error
+		token := r.Header.Get("X-Iris-Agent-Token")
+		if failure := payload["turn_error"]; failure != "" {
+			_, accepted, err = manager.FailAntigravityTurn(r.Context(), "agy", token, payload["session_id"], payload["turn-id"], failure)
+		} else {
+			_, accepted, err = manager.CompleteAgentTurnForTurn(r.Context(), "agy", token, payload["session_id"], payload["turn-id"], payload["last_assistant_message"])
+		}
 		if err != nil {
 			t.Error(err)
 		}
@@ -214,25 +218,52 @@ func TestAntigravityStopDoesNotCompleteNewFeishuQuestionWithPreviousReply(t *tes
 	t.Setenv("IRIS_SESSION_ID", "agy")
 	t.Setenv("IRIS_SESSION_TOKEN", "token")
 
-	complete := func(started time.Time, input, reply string) bool {
+	stop := func(started time.Time, input, reply, reason, failure string) bool {
 		t.Helper()
 		request, _ := json.Marshal(map[string]any{"type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": started, "content": "<USER_REQUEST>\n" + input + "\n</USER_REQUEST>"})
-		response, _ := json.Marshal(map[string]any{"type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE", "content": reply})
-		if err := writeFileAtomically(path, []byte(string(request)+"\n"+string(response)+"\n"), 0o600); err != nil {
+		transcript := string(request) + "\n"
+		if reply != "" {
+			response, _ := json.Marshal(map[string]any{"type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE", "content": reply})
+			transcript += string(response) + "\n"
+		}
+		if err := writeFileAtomically(path, []byte(transcript), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		event, _ := json.Marshal(map[string]any{"fullyIdle": true, "conversationId": testAntigravityID, "transcriptPath": path, "terminationReason": reason, "error": failure})
 		if err := RunAntigravityStopHook(strings.NewReader(string(event))); err != nil {
 			t.Fatal(err)
 		}
 		return <-attempt
 	}
 	for _, old := range []time.Time{submitted.Truncate(time.Second).Add(-time.Second), submitted.Truncate(time.Second)} {
-		if complete(old, larkAgentContextPrompt, "已读取当前飞书会话") || rt.Snapshot().Status != StatusRunning || rt.hookLastAssistantMessage != "" {
+		if stop(old, larkAgentContextPrompt, "已读取当前飞书会话", "NO_TOOL_CALL", "") || rt.Snapshot().Status != StatusRunning || rt.hookLastAssistantMessage != "" {
 			t.Fatal("initialization completion replaced the new question")
 		}
 	}
-	if !complete(submitted.Truncate(time.Second), question, "Orca 调研报告") || rt.Snapshot().Status != StatusWaiting || rt.hookLastAssistantMessage != "Orca 调研报告" {
+	failure := "HTTP 429: Third-party quota reached."
+	if stop(submitted.Truncate(time.Second), larkAgentContextPrompt, "", "ERROR", failure) || rt.Snapshot().Status != StatusRunning {
+		t.Fatal("initialization failure ended the new question")
+	}
+	if !stop(submitted.Truncate(time.Second), question, "", "ERROR", failure) || rt.Snapshot().Status != StatusWaiting {
+		t.Fatal("did not finish the failed question")
+	}
+	note := waitForNotifierNotes(t, notifier, 1)[0]
+	if note.Running || !note.Completed || !note.Failed || note.InputMessageID != "new-feishu-question" || note.Content != "Antigravity 执行失败："+failure {
+		t.Fatalf("failure notification = %#v", note)
+	}
+	if stop(submitted.Truncate(time.Second), question, "", "ERROR", failure) {
+		t.Fatal("duplicate failure accepted")
+	}
+	rt.markStructuredInputActivity(question, nil, false, "retry")
+	rt.mu.Lock()
+	retryTime := rt.hookRoundSubmittedAt.Truncate(time.Second)
+	rt.mu.Unlock()
+	if !stop(retryTime, question, "Orca 调研报告", "NO_TOOL_CALL", "") || rt.Snapshot().Status != StatusWaiting {
 		t.Fatal("did not complete the question with its own reply")
+	}
+	note = waitForNotifierNotes(t, notifier, 2)[1]
+	if note.Failed || !note.Completed || note.Content != "Orca 调研报告" || note.InputMessageID != "retry" {
+		t.Fatalf("retry notification = %#v", note)
 	}
 }
 

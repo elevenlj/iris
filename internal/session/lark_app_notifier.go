@@ -1345,6 +1345,9 @@ func (n *LarkAppNotifier) UpdateWaitingRunning(note WaitingNotification, running
 
 func (n *LarkAppNotifier) sendCompletionTip(note WaitingNotification) error {
 	text := "任务已完成"
+	if note.Failed {
+		text = "任务失败"
+	}
 	if id := larkNotificationMentionID(note, n.receiveID); n.mention && id != "" {
 		text = `<at user_id="` + id + `"></at> ` + text
 	}

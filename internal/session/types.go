@@ -93,6 +93,7 @@ type WaitingNotification struct {
 	UpdateNo             int
 	Running              bool
 	Completed            bool
+	Failed               bool
 	CompletionTipSent    bool
 	Disabled             bool
 	AutoRefreshEnabled   bool

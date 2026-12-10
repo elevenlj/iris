@@ -1355,6 +1355,7 @@ type RuntimeSession struct {
 	hookBackgroundPending             bool
 	hookRoundSubmittedAt              time.Time
 	hookCompletionTipClaimed          bool
+	hookTurnFailed                    bool
 	hookLastAssistantMessage          string
 	suppressRunningMarker             bool
 	requireLarkChat                   bool
@@ -1869,6 +1870,7 @@ func (rt *RuntimeSession) restartAgentAfterConfirmedExit(terminal Terminal, laun
 		rt.hookCompletedCurrentRound = false
 		rt.hookBackgroundPending = false
 		rt.hookCompletionTipClaimed = false
+		rt.hookTurnFailed = false
 		rt.hookLastAssistantMessage = ""
 		rt.session.UpdatedAt = time.Now().UTC()
 		sess := rt.session
@@ -3495,6 +3497,7 @@ func (rt *RuntimeSession) markInputActivityLockedWithPreviousRoundState(submitte
 		}
 		rt.hookCompletedCurrentRound = false
 		rt.hookCompletionTipClaimed = false
+		rt.hookTurnFailed = false
 		rt.hookLastAssistantMessage = ""
 		rt.hookRoundSubmittedAt = time.Now().UTC()
 		rt.suppressRunningMarker = false
@@ -4355,14 +4358,26 @@ func (m *Manager) CompleteAgentTurn(ctx context.Context, sessionID, token, agent
 
 // CompleteAgentTurnForTurn carries the agent's turn identity through to validation.
 func (m *Manager) CompleteAgentTurnForTurn(ctx context.Context, sessionID, token, agentSessionID, turnID, lastAssistantMessage string, backgroundPending ...*bool) (Session, bool, error) {
+	var pending *bool
+	if len(backgroundPending) > 0 {
+		pending = backgroundPending[0]
+	}
+	return m.finishAgentTurn(ctx, sessionID, token, agentSessionID, turnID, lastAssistantMessage, "", pending)
+}
+
+func (m *Manager) FailAntigravityTurn(ctx context.Context, sessionID, token, agentSessionID, turnID, failure string) (Session, bool, error) {
+	return m.finishAgentTurn(ctx, sessionID, token, agentSessionID, turnID, "", failure, nil)
+}
+
+func (m *Manager) finishAgentTurn(ctx context.Context, sessionID, token, agentSessionID, turnID, lastAssistantMessage, failure string, backgroundPending *bool) (Session, bool, error) {
 	rt, ok := m.GetRuntime(strings.TrimSpace(sessionID))
 	if !ok {
 		return Session{}, false, nil
 	}
-	return rt.completeAgentTurn(ctx, token, agentSessionID, turnID, lastAssistantMessage, backgroundPending...)
+	return rt.completeAgentTurn(ctx, token, agentSessionID, turnID, lastAssistantMessage, failure, backgroundPending)
 }
 
-func (rt *RuntimeSession) completeAgentTurn(ctx context.Context, token, agentSessionID, turnID, lastAssistantMessage string, backgroundPending ...*bool) (Session, bool, error) {
+func (rt *RuntimeSession) completeAgentTurn(ctx context.Context, token, agentSessionID, turnID, lastAssistantMessage, failure string, backgroundPending *bool) (Session, bool, error) {
 	if rt == nil || rt.manager == nil {
 		return Session{}, false, nil
 	}
@@ -4377,6 +4392,11 @@ func (rt *RuntimeSession) completeAgentTurn(ctx context.Context, token, agentSes
 		return s, false, nil
 	}
 	agentKind := strings.TrimSpace(rt.session.LastAgentKind)
+	if failure != "" && agentKind != "antigravity" {
+		s := rt.session
+		rt.mu.Unlock()
+		return s, false, nil
+	}
 	if strings.TrimSpace(rt.session.LastMode) != SessionModeAgent || (!isCodexFamily(agentKind) && agentKind != "claude" && agentKind != "aiden" && agentKind != "antigravity") {
 		s := rt.session
 		rt.mu.Unlock()
@@ -4418,7 +4438,7 @@ func (rt *RuntimeSession) completeAgentTurn(ctx context.Context, token, agentSes
 		if rt.notificationInputMessageID != "" {
 			input = rt.lastInputText
 		}
-		if !rt.hookRoundSubmittedAt.IsZero() && !matchesAntigravityTurn(turnID, rt.hookRoundSubmittedAt, input) {
+		if (!rt.hookRoundSubmittedAt.IsZero() || failure != "") && !matchesAntigravityTurn(turnID, rt.hookRoundSubmittedAt, input) {
 			s := rt.session
 			rt.mu.Unlock()
 			log.Printf("agent completion ignored session=%s reason=stale_antigravity_turn", s.ID)
@@ -4466,8 +4486,8 @@ func (rt *RuntimeSession) completeAgentTurn(ctx context.Context, token, agentSes
 	// Claude Stop ends one response, not necessarily the background workflow.
 	// A missing field from an older CLI must not clear known pending work.
 	if agentKind == "claude" {
-		if len(backgroundPending) > 0 && backgroundPending[0] != nil {
-			rt.hookBackgroundPending = *backgroundPending[0]
+		if backgroundPending != nil {
+			rt.hookBackgroundPending = *backgroundPending
 		}
 		if rt.hookBackgroundPending {
 			rt.agentTurnHookVerified = true
@@ -4494,6 +4514,10 @@ func (rt *RuntimeSession) completeAgentTurn(ctx context.Context, token, agentSes
 			return s, false, nil
 		}
 	}
+	if failure != "" {
+		lastAssistantMessage = "Antigravity 执行失败：" + failure
+	}
+	rt.hookTurnFailed = failure != ""
 	lastAssistantMessage = strings.TrimSpace(lastAssistantMessage)
 	newAssistantMessage := lastAssistantMessage != "" && lastAssistantMessage != rt.hookLastAssistantMessage
 	if newAssistantMessage {
@@ -4756,7 +4780,7 @@ func (rt *RuntimeSession) notifyIfStillWaitingWithMode(version int64, immediate,
 		return
 	}
 	startupFallback := false
-	if rt.startupNotifyMode == startupNotifyDiscard {
+	if rt.startupNotifyMode == startupNotifyDiscard && !rt.hookTurnFailed {
 		rt.mu.Unlock()
 		rt.RequestFreshSnapshot(defaultNotifySnapshotTimeout)
 		rt.beginStartupNotification("")
@@ -4936,6 +4960,7 @@ func (rt *RuntimeSession) notifyIfStillWaitingWithMode(version int64, immediate,
 	}
 	claimHookCompletionTip := rt.applyHookCompletionTipPolicyLocked(&n)
 	n.Completed = rt.hookCompletedCurrentRound && !n.Startup && !startupFallback && !n.SuppressUpdateTip && n.Interaction == nil
+	n.Failed = n.Completed && rt.hookTurnFailed
 	rt.mu.Unlock()
 	result, err := rt.notifyWaitingWithRetry(n)
 	if err != nil {
@@ -5291,7 +5316,10 @@ func (rt *RuntimeSession) waitingNotificationCandidateLocked() (WaitingNotificat
 	if rt.requireLarkChat && strings.TrimSpace(rt.session.LarkChatID) == "" {
 		return WaitingNotification{}, "", false, "waiting_for_lark_chat"
 	}
-	menuInteraction := rt.notificationInteractionLocked(rt.lastNotifiedMessageID)
+	var menuInteraction *TerminalInteraction
+	if !rt.hookTurnFailed {
+		menuInteraction = rt.notificationInteractionLocked(rt.lastNotifiedMessageID)
+	}
 	if menuInteraction != nil || (rt.terminalMenuActive && !rt.hookCompletedCurrentRound && startupAgentComposerReady(rt.visibleSnapshot, rt.visibleSnapshotSource, agentKindForCommand(rt.session.LastAgentStartCommand, rt.session.LastAgentKind))) {
 		content := "选择已结束"
 		if menuInteraction != nil {
@@ -5324,9 +5352,8 @@ func (rt *RuntimeSession) waitingNotificationCandidateLocked() (WaitingNotificat
 		if contentHash == rt.lastNotifiedRoundHash {
 			return WaitingNotification{}, "", false, "duplicate_hash"
 		}
-		interaction := rt.notificationInteractionLocked(rt.lastNotifiedMessageID)
 		agentContext := rt.notificationAgentContextLocked()
-		return WaitingNotification{SessionID: rt.session.ID, Name: rt.session.Name, Content: hookContent, ChatID: rt.session.LarkChatID, InputMessageID: rt.notificationInputMessageID, MentionOpenID: rt.notificationMentionOpenID, AutoSummaryEnabled: rt.autoSummaryEnabled, MentionModeEnabled: rt.session.LarkMentionModeEnabled, SnapshotSource: rt.session.LastAgentKind + "_hook:last_assistant_message", Interaction: interaction, AgentContext: agentContext}, contentHash, true, "ready"
+		return WaitingNotification{SessionID: rt.session.ID, Name: rt.session.Name, Content: hookContent, ChatID: rt.session.LarkChatID, InputMessageID: rt.notificationInputMessageID, MentionOpenID: rt.notificationMentionOpenID, AutoSummaryEnabled: rt.autoSummaryEnabled, MentionModeEnabled: rt.session.LarkMentionModeEnabled, SnapshotSource: rt.session.LastAgentKind + "_hook:last_assistant_message", AgentContext: agentContext}, contentHash, true, "ready"
 	}
 	if rt.visibleSnapshotStaleForCurrentRoundLocked() {
 		return WaitingNotification{}, "", false, "stale_visible_snapshot"

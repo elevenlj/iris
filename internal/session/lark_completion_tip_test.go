@@ -92,6 +92,7 @@ func TestCompletionTipSuppressionAndTopic(t *testing.T) {
 		{"refresh", WaitingNotification{Completed: true, SuppressUpdateTip: true}, false},
 		{"retired", WaitingNotification{Completed: true, Disabled: true}, false},
 		{"topic", WaitingNotification{Completed: true, TopicRootID: "root"}, true},
+		{"failure in topic", WaitingNotification{Completed: true, Failed: true, TopicRootID: "root"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			transport := &completionCardHTTPClient{}
@@ -114,6 +115,9 @@ func TestCompletionTipSuppressionAndTopic(t *testing.T) {
 			}
 			if tc.wantTip && (transport.posts[0].body["reply_in_thread"] != true || transport.posts[0].path != "/open-apis/im/v1/messages/answer/reply") {
 				t.Fatalf("lost topic reply: %#v", transport.posts[0])
+			}
+			if note.Failed && !strings.Contains(transport.posts[0].body["content"].(string), "任务失败") {
+				t.Fatalf("failed turn used the wrong tip: %#v", transport.posts[0])
 			}
 		})
 	}

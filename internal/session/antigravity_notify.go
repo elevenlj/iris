@@ -15,6 +15,7 @@ import (
 const antigravityStopModeFlag = "--antigravity-stop"
 
 var errAntigravityNoUserRequest = errors.New("Antigravity conversation has no explicit user request")
+var errAntigravityNoFinalReply = errors.New("Antigravity transcript has no final assistant reply for the current turn")
 
 func IsAntigravityStopInvocation(args []string) bool {
 	return len(args) > 0 && args[0] == antigravityStopModeFlag
@@ -88,14 +89,20 @@ func RunAntigravityStopHook(reader io.Reader) error {
 	if errors.Is(err, errAntigravityNoUserRequest) {
 		return nil // Subagents inherit Iris's environment but cannot complete its user turn.
 	}
-	if event.TerminationReason == "error" && strings.TrimSpace(event.Error) != "" {
-		turn.reply = "Antigravity 执行失败：" + event.Error
-	} else if err != nil {
+	failure := strings.TrimSpace(event.Error)
+	switch reason := strings.ToUpper(strings.TrimSpace(event.TerminationReason)); reason {
+	case "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED":
+		if failure == "" {
+			failure = reason
+		}
+	}
+	if err != nil && !(failure != "" && errors.Is(err, errAntigravityNoFinalReply)) {
 		return err
 	}
 	payload, err := json.Marshal(map[string]string{
 		"session_id": event.ConversationID, "last_assistant_message": turn.reply,
-		"turn-id": turn.submitted.Format(time.RFC3339Nano) + "/" + notifyContentHash(turn.input),
+		"turn-id":    turn.submitted.Format(time.RFC3339Nano) + "/" + notifyContentHash(turn.input),
+		"turn_error": failure,
 	})
 	if err != nil {
 		return err
@@ -181,7 +188,7 @@ func readAntigravityTurn(path, conversationID string) (antigravityTurn, error) {
 	turn.input = strings.TrimSpace(turn.input)
 	turn.reply = strings.TrimSpace(turn.reply)
 	if turn.reply == "" {
-		return turn, errors.New("Antigravity transcript has no final assistant reply for the current turn")
+		return turn, errAntigravityNoFinalReply
 	}
 	return turn, nil
 }
@@ -216,7 +223,7 @@ func antigravityCanReplaceSubagent(pinned, conversationID, input string) bool {
 	}
 	path := filepath.Join(userHomeDir(), ".gemini", "antigravity-cli", "brain", conversationID, ".system_generated", "logs", "transcript_full.jsonl")
 	turn, err := readAntigravityTurn(path, conversationID)
-	return err == nil && strings.TrimSpace(input) != "" && turn.input == strings.TrimSpace(input)
+	return (err == nil || errors.Is(err, errAntigravityNoFinalReply)) && strings.TrimSpace(input) != "" && turn.input == strings.TrimSpace(input)
 }
 
 func antigravityTerminalCommand(command string) string {

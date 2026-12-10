@@ -461,6 +461,7 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request, session
 		Type                       string            `json:"type"`
 		LastAssistantMessage       string            `json:"last_assistant_message"`
 		LegacyLastAssistantMessage string            `json:"last-assistant-message"`
+		TurnError                  string            `json:"turn_error"`
 		BackgroundTasks            []json.RawMessage `json:"background_tasks"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -485,7 +486,14 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request, session
 		pending := len(payload.BackgroundTasks) > 0
 		backgroundPending = &pending
 	}
-	sess, accepted, err := s.manager.CompleteAgentTurnForTurn(r.Context(), sessionID, token, agentSessionID, payload.TurnID, lastAssistantMessage, backgroundPending)
+	var sess session.Session
+	var accepted bool
+	var err error
+	if failure := strings.TrimSpace(payload.TurnError); failure != "" {
+		sess, accepted, err = s.manager.FailAntigravityTurn(r.Context(), sessionID, token, agentSessionID, payload.TurnID, failure)
+	} else {
+		sess, accepted, err = s.manager.CompleteAgentTurnForTurn(r.Context(), sessionID, token, agentSessionID, payload.TurnID, lastAssistantMessage, backgroundPending)
+	}
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, err)
 		return
