@@ -127,7 +127,7 @@ func NewLarkAppNotifier(appID, appSecret, receiveID string, mention bool) *LarkA
 	return &LarkAppNotifier{
 		appID:          appID,
 		appSecret:      appSecret,
-		client:         lark.NewClient(appID, appSecret),
+		client:         lark.NewClient(appID, appSecret, lark.WithHttpClient(larkHTTPClient{})),
 		uncachedClient: lark.NewClient(appID, appSecret, lark.WithEnableTokenCache(false)),
 		receiveID:      receiveID,
 		mention:        mention,
@@ -1462,32 +1462,37 @@ func invalidLarkAccessTokenCode(code int) bool {
 }
 
 func (n *LarkAppNotifier) tenantAccessToken(ctx context.Context) (string, error) {
-	payload, _ := json.Marshal(map[string]string{"app_id": n.appID, "app_secret": n.appSecret})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal", bytes.NewReader(payload))
+	return fetchLarkTenantAccessToken(ctx, n.appID, n.appSecret)
+}
+
+type larkHTTPClient struct{}
+
+var errLarkTokenForbidden = errors.New("Feishu tenant token HTTP 403 with empty body")
+
+func (larkHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || req.URL.Path != larkcore.TenantAccessTokenInternalUrlPath || resp.StatusCode != http.StatusForbidden || resp.ContentLength != 0 {
+		return resp, err
+	}
+	// After a network switch a pooled connection can still use the old route.
+	// Only replay the token request, never a message write.
+	resp.Body.Close()
+	http.DefaultClient.CloseIdleConnections()
+	log.Printf("Feishu tenant token HTTP 403 with empty body, refreshing connection logid=%s", resp.Header.Get("X-Tt-Logid"))
+	if req.GetBody == nil {
+		return nil, errLarkTokenForbidden
+	}
+	retry := req.Clone(req.Context())
+	retry.Body, err = req.GetBody()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-	resp, err := doHTTPRequestWithRetry(req)
-	if err != nil {
-		return "", err
+	resp, err = http.DefaultClient.Do(retry)
+	if err == nil && resp.StatusCode == http.StatusForbidden && resp.ContentLength == 0 {
+		resp.Body.Close()
+		return nil, fmt.Errorf("%w, logid=%s", errLarkTokenForbidden, resp.Header.Get("X-Tt-Logid"))
 	}
-	defer resp.Body.Close()
-	var data struct {
-		Code              int    `json:"code"`
-		Msg               string `json:"msg"`
-		TenantAccessToken string `json:"tenant_access_token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return "", err
-	}
-	if resp.StatusCode >= 300 || data.Code != 0 || data.TenantAccessToken == "" {
-		if data.Msg == "" {
-			data.Msg = resp.Status
-		}
-		return "", errors.New(data.Msg)
-	}
-	return data.TenantAccessToken, nil
+	return resp, err
 }
 
 func doHTTPRequestWithRetry(req *http.Request) (*http.Response, error) {
@@ -1501,7 +1506,10 @@ func doHTTPRequestWithRetry(req *http.Request) (*http.Response, error) {
 			}
 			cloned.Body = body
 		}
-		resp, err := http.DefaultClient.Do(cloned)
+		resp, err := (larkHTTPClient{}).Do(cloned)
+		if errors.Is(err, errLarkTokenForbidden) {
+			return nil, err
+		}
 		if err == nil && resp != nil && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
 			return resp, nil
 		}

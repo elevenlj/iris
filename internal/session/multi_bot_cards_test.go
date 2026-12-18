@@ -256,3 +256,60 @@ func TestNextCardRecallsOnlyUnfinishedPlaceholder(t *testing.T) {
 		})
 	}
 }
+
+type staleLarkTransport struct {
+	cardTestTransport
+	closed bool
+}
+
+func (t *staleLarkTransport) CloseIdleConnections() { t.closed = true }
+
+func TestLarkCardRenewsConnectionOnlyForEmptyToken403(t *testing.T) {
+	previous := http.DefaultTransport
+	defer func() { http.DefaultTransport = previous }()
+	for _, scenario := range []string{"recovered", "still forbidden", "message forbidden"} {
+		t.Run(scenario, func(t *testing.T) {
+			tokens, messages := 0, 0
+			transport := &staleLarkTransport{}
+			transport.cardTestTransport = func(r *http.Request) (*http.Response, error) {
+				status, body := 403, ""
+				if strings.Contains(r.URL.Path, "tenant_access_token") {
+					tokens++
+					data, err := io.ReadAll(r.Body)
+					if err != nil || !strings.Contains(string(data), "app_secret") {
+						t.Fatal("missing token request body")
+					}
+					if scenario == "message forbidden" || (scenario == "recovered" && transport.closed) {
+						status, body = 200, `{"code":0,"tenant_access_token":"test-token"}`
+					}
+				} else {
+					messages++
+					if scenario != "message forbidden" {
+						status, body = 200, `{"code":0,"data":{"message_id":"sent"}}`
+					}
+				}
+				header := http.Header{}
+				header.Set("X-Tt-Logid", "request-id")
+				return &http.Response{StatusCode: status, Header: header, ContentLength: int64(len(body)), Body: io.NopCloser(strings.NewReader(body))}, nil
+			}
+			http.DefaultTransport = transport
+			n := NewLarkAppNotifier("test", "secret", "owner", false)
+			n.registry = &LarkMessageRegistry{}
+			result, err := n.createWaiting(WaitingNotification{SessionID: "test"}, "{}")
+			switch scenario {
+			case "recovered":
+				if err != nil || result.MessageID != "sent" || tokens != 2 || messages != 1 {
+					t.Fatalf("recovery failed: %v tokens=%d messages=%d", err, tokens, messages)
+				}
+			case "still forbidden":
+				if err == nil || !strings.Contains(err.Error(), "request-id") || tokens != 2 || messages != 0 {
+					t.Fatalf("unexpected rejection: %v tokens=%d messages=%d", err, tokens, messages)
+				}
+			case "message forbidden":
+				if err == nil || tokens != 1 || messages != 1 || transport.closed {
+					t.Fatal("retried a message write")
+				}
+			}
+		})
+	}
+}

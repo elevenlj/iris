@@ -128,6 +128,7 @@ func (larkFreshTokenCache) Set(context.Context, string, string, time.Duration) e
 }
 
 func newLarkReplyAPIClient(appID, appSecret string, options ...lark.ClientOptionFunc) *lark.Client {
+	options = append([]lark.ClientOptionFunc{lark.WithHttpClient(larkHTTPClient{})}, options...)
 	return lark.NewClient(appID, appSecret, append(options, lark.WithTokenCache(larkFreshTokenCache{}))...)
 }
 
