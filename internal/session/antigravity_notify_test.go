@@ -16,7 +16,7 @@ import (
 const testAntigravityID = "ec33ebf9-0cba-4100-8142-c61503f6c587"
 
 func TestAntigravityDiscoveryAndRecovery(t *testing.T) {
-	options := detectAvailableAgentOptions(nil, fakeAgentExecutableFinder{"agy": true})
+	options := detectAvailableAgentOptions(nil, fakeAgentExecutableFinder{"agy": true}, "")
 	if len(options) != 1 || options[0].ID != "antigravity" || options[0].Command != AntigravityAgentCommand {
 		t.Fatalf("discovery: %#v", options)
 	}

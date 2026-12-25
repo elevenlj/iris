@@ -642,7 +642,7 @@ func codexHomeIsLegacy(home string) bool {
 }
 
 func (m *Manager) prepareCodexRecovery(sess Session) (Session, error) {
-	if id := strings.ToLower(strings.TrimSpace(sess.LastAgentID)); id == "codex" || id == "aiden-codex" {
+	if id := strings.ToLower(strings.TrimSpace(sess.LastAgentID)); id == "codex" || id == "codex-ark" || id == "aiden-codex" {
 		sess.LastAgentStartCommand = ensureCodexInlineMode(sess.LastAgentStartCommand)
 		sess.LastAgentResumeCommand = ensureCodexInlineMode(sess.LastAgentResumeCommand)
 	}

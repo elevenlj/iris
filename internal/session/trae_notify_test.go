@@ -12,7 +12,7 @@ import (
 func TestTraeIntegration(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("TRAE_HOME", t.TempDir())
-	options := detectAvailableAgentOptions(nil, fakeAgentExecutableFinder{"traecli": true})
+	options := detectAvailableAgentOptions(nil, fakeAgentExecutableFinder{"traecli": true}, "")
 	if len(options) != 1 || options[0].Command != "traecli --yolo" || options[0].Kind != "traecli" {
 		t.Fatalf("options = %#v", options)
 	}

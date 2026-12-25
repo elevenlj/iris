@@ -160,6 +160,9 @@ func normalizeAgentConfig(agent AgentConfig) AgentConfig {
 	agent.Name = strings.TrimSpace(agent.Name)
 	agent.Kind = strings.ToLower(strings.TrimSpace(agent.Kind))
 	agent.Command = strings.TrimSpace(agent.Command)
+	if agent.Kind == "codex" && agent.ID == "codex-ark" {
+		return CodexArkAgent()
+	}
 	if agent.Kind == "codex" {
 		agent.ID = "codex"
 		agent.Name = "Codex"

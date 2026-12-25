@@ -2,7 +2,10 @@ package session
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -20,7 +23,7 @@ func TestDetectAvailableAgentOptionsIncludesCompatibleAidenModesAndCustom(t *tes
 		{ID: "codex", Name: "Codex", Kind: "codex", Command: "codex --custom-flags"},
 		{ID: "custom-plan", Name: "方案助手", Kind: "custom", Command: "my-agent --full-access"},
 		{ID: "custom-review", Name: "审查助手", Kind: "custom", Command: "review-agent"},
-	}, fakeAgentExecutableFinder{"codex": true, "claude": true, "aiden": true})
+	}, fakeAgentExecutableFinder{"codex": true, "claude": true, "aiden": true}, "")
 	want := []AgentOption{
 		{ID: "codex", Label: "Codex", Kind: "codex", Command: CodexAgentCommand},
 		{ID: "claude", Label: "Claude Code", Kind: "claude", Command: ClaudeAgentCommand},
@@ -36,7 +39,7 @@ func TestDetectAvailableAgentOptionsIncludesCompatibleAidenModesAndCustom(t *tes
 }
 
 func TestDetectAvailableAgentOptionsExcludesMissingBuiltins(t *testing.T) {
-	got := detectAvailableAgentOptions(nil, fakeAgentExecutableFinder{"claude": true})
+	got := detectAvailableAgentOptions(nil, fakeAgentExecutableFinder{"claude": true}, "")
 	if len(got) != 1 || got[0].ID != "claude" || got[0].Command != ClaudeAgentCommand {
 		t.Fatalf("options = %#v", got)
 	}
@@ -56,7 +59,7 @@ func TestDetectAvailableAgentOptionsRequiresAidenAndWrappedAgent(t *testing.T) {
 		{name: "all", installed: fakeAgentExecutableFinder{"aiden": true, "codex": true, "claude": true}, wantIDs: []string{"codex", "claude", "aiden", "aiden-codex", "aiden-claude"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := detectAvailableAgentOptions(nil, test.installed)
+			got := detectAvailableAgentOptions(nil, test.installed, "")
 			gotIDs := make([]string, 0, len(got))
 			for _, option := range got {
 				gotIDs = append(gotIDs, option.ID)
@@ -65,5 +68,37 @@ func TestDetectAvailableAgentOptionsRequiresAidenAndWrappedAgent(t *testing.T) {
 				t.Fatalf("IDs = %#v, want %#v", gotIDs, test.wantIDs)
 			}
 		})
+	}
+}
+
+func TestCodexArkProfileSelectionAndRecovery(t *testing.T) {
+	home := t.TempDir()
+	finder := fakeAgentExecutableFinder{"codex": true}
+	if opts := detectAvailableAgentOptions(nil, finder, home); len(opts) != 1 || opts[0].ID != "codex" {
+		t.Fatal(opts)
+	}
+	if err := os.WriteFile(filepath.Join(home, "ark-connector.config.toml"), []byte("model = \"test\""), 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts := detectAvailableAgentOptions(nil, finder, home)
+	if len(opts) != 2 || opts[1].ID != "codex-ark" {
+		t.Fatal(opts)
+	}
+	for _, opt := range opts {
+		rt := &RuntimeSession{}
+		rt.ConfigureAgentForRecovery(AgentConfig{ID: opt.ID, Kind: opt.Kind})
+		s := rt.session
+		if s.LastAgentID != opt.ID || s.LastAgentKind != "codex" || s.LastAgentStartCommand != opt.Command {
+			t.Fatalf("wrong agent %s: %s", s.LastAgentID, s.LastAgentStartCommand)
+		}
+		pinned, ok := pinCodexResumeCommand(s.LastAgentResumeCommand, "01912345-6789-7000-8000-0123456789ab")
+		if !ok {
+			t.Fatal(s.LastAgentResumeCommand)
+		}
+		for _, cmd := range []string{s.LastAgentStartCommand, pinned} {
+			if strings.Contains(strings.Join(shellFields(cmd), " "), "--profile ark-connector") != (opt.ID == "codex-ark") {
+				t.Fatal(cmd)
+			}
+		}
 	}
 }

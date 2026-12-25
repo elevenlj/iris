@@ -1,11 +1,14 @@
 package session
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 )
 
 const (
 	CodexAgentCommand       = "codex --dangerously-bypass-approvals-and-sandbox --no-alt-screen"
+	CodexArkAgentCommand    = CodexAgentCommand + " --profile ark-connector"
 	ClaudeAgentCommand      = "claude --dangerously-skip-permissions"
 	AidenAgentCommand       = "AIDEN_USE_1X_AGENT=1 aiden --permission-mode agentFull"
 	AidenCodexAgentCommand  = "aiden x codex --dangerously-bypass-approvals-and-sandbox --no-alt-screen"
@@ -13,6 +16,10 @@ const (
 	TraeAgentCommand        = "traecli --yolo"
 	AntigravityAgentCommand = "agy --dangerously-skip-permissions"
 )
+
+func CodexArkAgent() AgentConfig {
+	return AgentConfig{ID: "codex-ark", Name: "Codex-Ark", Kind: "codex", Command: CodexArkAgentCommand}
+}
 
 type AgentOption struct {
 	ID      string `json:"id"`
@@ -32,14 +39,18 @@ func (defaultAgentExecutableFinder) LookPath(name string) (string, error) {
 }
 
 func DetectAvailableAgentOptions(configured ...AgentConfig) []AgentOption {
-	return detectAvailableAgentOptions(configured, defaultAgentExecutableFinder{})
+	return detectAvailableAgentOptions(configured, defaultAgentExecutableFinder{}, defaultCodexHome())
 }
 
-func detectAvailableAgentOptions(configured []AgentConfig, finder agentExecutableFinder) []AgentOption {
+func detectAvailableAgentOptions(configured []AgentConfig, finder agentExecutableFinder, codexHome string) []AgentOption {
 	options := make([]AgentOption, 0, len(configured)+5)
 	_, codexErr := finder.LookPath("codex")
 	if codexErr == nil {
 		options = append(options, AgentOption{ID: "codex", Label: "Codex", Kind: "codex", Command: CodexAgentCommand})
+		if info, err := os.Stat(filepath.Join(codexHome, "ark-connector.config.toml")); codexHome != "" && err == nil && info.Mode().IsRegular() {
+			ark := CodexArkAgent()
+			options = append(options, AgentOption{ID: ark.ID, Label: ark.Name, Kind: ark.Kind, Command: ark.Command})
+		}
 	}
 	_, claudeErr := finder.LookPath("claude")
 	if claudeErr == nil {

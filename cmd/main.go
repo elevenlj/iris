@@ -525,6 +525,9 @@ func loadConfig(path string) Config {
 	switch strings.ToLower(strings.TrimSpace(cfg.AgentKind)) {
 	case "codex":
 		cfg.AgentName = "Codex"
+		if cfg.DefaultAgentID == "codex-ark" {
+			cfg.AgentName = session.CodexArkAgent().Name
+		}
 	case "claude":
 		cfg.AgentName = "Claude Code"
 	case "aiden":
@@ -624,6 +627,14 @@ func migrateAgentDefinitions(cfg Config) (Config, bool) {
 		copy(agents[insertAt+1:], agents[insertAt:])
 		agents[insertAt] = session.AgentConfig{ID: "aiden-claude", Name: "Aiden X Claude Code", Kind: "aiden-claude", Command: session.AidenClaudeAgentCommand}
 	}
+	if agentConfigByID(agents, "codex-ark").ID == "" {
+		for i, agent := range agents {
+			if strings.EqualFold(strings.TrimSpace(agent.ID), "codex") {
+				agents = slices.Insert(agents, i+1, session.CodexArkAgent())
+				break
+			}
+		}
+	}
 	if agentConfigByID(agents, "traecli").ID == "" {
 		agents = append(agents, session.AgentConfig{ID: "traecli", Name: "TRAE CLI", Kind: "traecli", Command: session.TraeAgentCommand})
 	}
@@ -637,7 +648,9 @@ func migrateAgentDefinitions(cfg Config) (Config, bool) {
 		agent.Name = strings.TrimSpace(agent.Name)
 		agent.Kind = strings.ToLower(strings.TrimSpace(agent.Kind))
 		agent.Command = strings.TrimSpace(agent.Command)
-		if agent.ID == "codex" {
+		if agent.ID == "codex-ark" {
+			agent = session.CodexArkAgent()
+		} else if agent.ID == "codex" {
 			agent.Name, agent.Kind, agent.Command = "Codex", "codex", session.CodexAgentCommand
 		}
 		if agent.ID == "claude" {
@@ -698,7 +711,9 @@ func validateAgentList(agents []session.AgentConfig) ([]session.AgentConfig, err
 		agent.Name = strings.TrimSpace(agent.Name)
 		agent.Kind = strings.ToLower(strings.TrimSpace(agent.Kind))
 		agent.Command = strings.TrimSpace(agent.Command)
-		if agent.ID == "codex" {
+		if agent.ID == "codex-ark" {
+			agent = session.CodexArkAgent()
+		} else if agent.ID == "codex" {
 			agent.Name, agent.Kind, agent.Command = "Codex", "codex", session.CodexAgentCommand
 		} else if agent.ID == "claude" {
 			agent.Name, agent.Kind, agent.Command = "Claude Code", "claude", session.ClaudeAgentCommand
@@ -1018,6 +1033,7 @@ func (s *appConfigService) UpdateRuntimeConfig(req httpapi.RuntimeConfig) (httpa
 		if strings.EqualFold(strings.TrimSpace(req.AgentKind), "custom") {
 			req.Agents = []session.AgentConfig{
 				{ID: "codex", Name: "Codex", Kind: "codex", Command: session.CodexAgentCommand},
+				session.CodexArkAgent(),
 				{ID: "claude", Name: "Claude Code", Kind: "claude", Command: session.ClaudeAgentCommand},
 				{ID: "aiden", Name: "Aiden", Kind: "aiden", Command: session.AidenAgentCommand},
 				{ID: "aiden-codex", Name: "Aiden X Codex", Kind: "aiden-codex", Command: session.AidenCodexAgentCommand},

@@ -785,3 +785,17 @@ func TestAppConfigServiceRequiresAndPublishesCustomAgentName(t *testing.T) {
 		t.Fatalf("custom Agent was not published to switch options: %#v", options)
 	}
 }
+
+func TestCodexArkDefaultSurvivesMigration(t *testing.T) {
+	cfg, _ := migrateAgentDefinitions(Config{DefaultAgentID: "codex-ark"})
+	agents, err := validateAgentList(cfg.Agents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AgentKind != "codex" || cfg.AgentCommand != session.CodexArkAgentCommand || agentConfigByID(agents, "codex").Command != session.CodexAgentCommand || agentConfigByID(agents, "codex-ark") != session.CodexArkAgent() {
+		t.Fatal(agents)
+	}
+	if _, changed := migrateAgentDefinitions(cfg); changed {
+		t.Fatal("migration was not stable")
+	}
+}
